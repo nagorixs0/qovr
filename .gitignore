@@ -1,0 +1,26 @@
+# dependencies
+node_modules/
+.pnpm-store/
+
+# build output
+dist/
+target/
+apps/desktop/src-tauri/target/
+*.tsbuildinfo
+
+# tauri / vite
+.vite/
+apps/desktop/src-tauri/gen/
+
+# sidecars (downloaded, not committed)
+sidecars/*.exe
+sidecars/*.zip
+
+# logs / os
+*.log
+.DS_Store
+Thumbs.db
+
+# local env
+.env
+.env.local
