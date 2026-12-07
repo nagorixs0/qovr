@@ -49,8 +49,10 @@ Fill this in per machine. Keep the raw JSON in `docs/spike-results/` when a resu
 
 | Machine | Runtime | Adapter | Render target | render fps | cpu ms/frame | upload ms | seek ms | Notes |
 |---|---|---|---|---|---|---|---|---|
-| i5-9400F / GTX 1050 Ti 4 GB | Chromium 152 (in-app) | nvidia · pascal | 1280×720 | ~57–200 (rAF) | 0.10–0.40 | 0.30–0.40 | 7 | pattern + 720p H.264 clip |
-| i5-9400F / GTX 1050 Ti 4 GB | WebView2 | _pending_ | _pending_ | _pending_ | _pending_ | _pending_ | _pending_ | `pnpm tauri dev` |
+| i5-9400F / GTX 1050 Ti 4 GB | Chromium 152 (in-app) | nvidia · pascal | 1280×720 | ~57–200 (rAF) | 0.10–0.40 | 0.30–0.40 | 7 | pattern + 720p H.264 clip, all codecs probe OK |
+| i5-9400F / GTX 1050 Ti 4 GB | **WebView2 158** | nvidia · pascal | 1280×720 | ~155 | 0.15 | — | — | pattern only; `hvc1` probe **false** |
+
+Raw WebView2 report: `%TEMP%\cutline-spike-report.json` after a `pnpm tauri dev` run.
 
 ## Exit criteria
 
@@ -66,5 +68,19 @@ Fill this in per machine. Keep the raw JSON in `docs/spike-results/` when a resu
    adapter comes from the OS default. Do not rely on it to pick the discrete GPU.
 2. The 1050 Ti reports AV1 decode support, but it has no AV1 hardware decoder — the support
    comes from software (dav1d). Treat AV1 as "import only, proxy for preview".
-3. Spike 2 should swap `<video>` for `VideoDecoder` + a frame ring buffer, because `<video>`
+3. **HEVC is the odd one out.** The bundled Chromium reported `hvc1` as supported; WebView2 158
+   reports it as **unsupported** (and `<video>` says `no`). Import must therefore decode through
+   the FFmpeg sidecar and build proxies, never rely on the OS codec pack.
+4. Spike 2 should swap `<video>` for `VideoDecoder` + a frame ring buffer, because `<video>`
    gives no frame-accurate seeking or multi-track compositing.
+5. Adapter info in WebView2 only exposes `vendor` and `architecture` (`device`/`description`
+   are empty), so the GPU picker must fall back to the WebGL2 renderer string for a label.
+
+## Failure modes found while testing
+
+- Passing a React state updater that reads `event.currentTarget` (for example
+  `setParams((prev) => ({ ...prev, saturation: Number(event.currentTarget.value) }))`) crashes the
+  tree, because the updater runs during the next render, when `currentTarget` is already `null`.
+  Read the value first, then call the setter.
+- An uncaught render error in WebView2 leaves a blank black window: there is no default error
+  page. `src/ErrorBoundary.tsx` now catches these and offers retry/reload.

@@ -530,6 +530,53 @@ body {
   background: rgba(248, 113, 113, 0.07);
 }
 
+.crash {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 32px;
+  background: radial-gradient(1000px 500px at 50% 0%, #141a22, #07090c 70%);
+}
+
+.crash-card {
+  width: min(760px, 100%);
+  background: var(--panel);
+  border: 1px solid #3a2430;
+  border-radius: 12px;
+  padding: 20px 22px;
+}
+
+.crash-card h1 {
+  margin: 0 0 8px;
+  font-size: 16px;
+  color: #fecaca;
+}
+
+.crash-message {
+  margin: 0 0 12px;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.crash-stack {
+  margin: 0 0 16px;
+  max-height: 260px;
+  overflow: auto;
+  background: #0b0f14;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted);
+  white-space: pre-wrap;
+}
+
+.crash-actions {
+  display: flex;
+  gap: 8px;
+}
+
 @media (max-width: 1120px) {
   .workspace {
     grid-template-columns: 1fr;

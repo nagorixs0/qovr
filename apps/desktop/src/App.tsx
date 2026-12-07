@@ -434,9 +434,10 @@ function App() {
                 max={1}
                 step={0.01}
                 value={params.saturation}
-                onChange={(event) =>
-                  setParams((prev) => ({ ...prev, saturation: Number(event.currentTarget.value) }))
-                }
+                onChange={(event) => {
+                  const saturation = Number(event.currentTarget.value);
+                  setParams((prev) => ({ ...prev, saturation }));
+                }}
               />
               <code>{params.saturation.toFixed(2)}</code>
             </label>
@@ -448,9 +449,10 @@ function App() {
                 max={1}
                 step={0.01}
                 value={params.vignette}
-                onChange={(event) =>
-                  setParams((prev) => ({ ...prev, vignette: Number(event.currentTarget.value) }))
-                }
+                onChange={(event) => {
+                  const vignette = Number(event.currentTarget.value);
+                  setParams((prev) => ({ ...prev, vignette }));
+                }}
               />
               <code>{params.vignette.toFixed(2)}</code>
             </label>
@@ -462,9 +464,10 @@ function App() {
                 max={0.15}
                 step={0.005}
                 value={params.grain}
-                onChange={(event) =>
-                  setParams((prev) => ({ ...prev, grain: Number(event.currentTarget.value) }))
-                }
+                onChange={(event) => {
+                  const grain = Number(event.currentTarget.value);
+                  setParams((prev) => ({ ...prev, grain }));
+                }}
               />
               <code>{params.grain.toFixed(3)}</code>
             </label>
@@ -472,9 +475,10 @@ function App() {
               <input
                 type="checkbox"
                 checked={params.effect}
-                onChange={(event) =>
-                  setParams((prev) => ({ ...prev, effect: event.currentTarget.checked }))
-                }
+                onChange={(event) => {
+                  const effect = event.currentTarget.checked;
+                  setParams((prev) => ({ ...prev, effect }));
+                }}
               />
               <span>Effect on</span>
             </label>
