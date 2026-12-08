@@ -3,12 +3,13 @@
  *
  * Mode 0: texture (video frame)
  * Mode 1: procedural test pattern (works without any media)
+ * Mode 2: blank (gap / offline clip)
  *
  * Uniform layout (32 bytes):
  *   0  resolution.x
  *   1  resolution.y
  *   2  time (seconds)
- *   3  mode (0 = video, 1 = pattern)
+ *   3  mode (0 = video, 1 = pattern, 2 = blank)
  *   4  saturation (-1..1)
  *   5  vignette (0..1)
  *   6  grain (0..1)
@@ -67,13 +68,16 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
   let uv = frag.xy / u.resolution;
   var color: vec3<f32>;
 
-  if (u.mode > 0.5) {
+  if (u.mode > 1.5) {
+    // Gap or offline clip: clear to near-black graphite.
+    color = vec3<f32>(0.03, 0.035, 0.045);
+  } else if (u.mode > 0.5) {
     color = pattern(uv, u.time);
   } else {
     color = textureSample(src, samp, uv).rgb;
   }
 
-  if (u.effect > 0.5) {
+  if (u.effect > 0.5 && u.mode < 1.5) {
     let luma = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
     color = mix(vec3<f32>(luma), color, 1.0 + u.saturation);
 

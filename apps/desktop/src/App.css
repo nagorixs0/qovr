@@ -1206,6 +1206,8 @@ input[type="range"]:disabled::-webkit-slider-thumb {
 }
 
 .preview-canvas {
+  position: relative;
+  z-index: 1;
   max-width: 100%;
   max-height: 100%;
   width: auto;
@@ -2335,3 +2337,115 @@ kbd {
     padding: 7px 4px;
   }
 }
+
+/* ---------------------------------------------------------------- timeline 2 */
+
+/* Stage overlays and HUD must float above the canvas (z-index 1). */
+.stage-body > .stage-overlay,
+.stage-body > .stage-empty,
+.stage-body > .stage-gap,
+.stage-body > .stage-hud,
+.stage-body > .safe-frame,
+.stage-body > .drop-veil {
+  z-index: 2;
+}
+
+.video-pool {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.video-pool .source-video {
+  left: 0;
+  top: 0;
+  right: auto;
+  bottom: auto;
+}
+
+.source-mode.blank {
+  color: var(--faint);
+  border-style: dashed;
+}
+
+.proj-dot.dirty {
+  background: var(--coral, #ff7a66);
+  box-shadow: 0 0 8px rgba(255, 122, 102, 0.6);
+}
+
+.stage-gap {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+.stage-gap span {
+  padding: 4px 10px;
+  border: 1px dashed rgba(255, 255, 255, 0.14);
+  border-radius: 5px;
+  color: rgba(255, 255, 255, 0.34);
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.badge.bad {
+  color: #ff9a86;
+  border-color: rgba(255, 122, 102, 0.42);
+  background: rgba(255, 122, 102, 0.08);
+}
+
+.asset.offline .asset-thumb {
+  filter: grayscale(1);
+  opacity: 0.5;
+}
+
+.asset.offline .asset-meta strong {
+  color: var(--faint);
+}
+
+.offline-note {
+  color: #ff9a86;
+}
+
+.status-item.autosave {
+  color: rgba(255, 255, 255, 0.4);
+}
+
+/* Trim handles sit above the label bar but only appear for the hovered/selected clip. */
+.clip-trim {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 3;
+  width: 8px;
+  opacity: 0;
+  cursor: ew-resize;
+  background: linear-gradient(90deg, rgba(195, 240, 78, 0.5), transparent);
+}
+
+.clip-trim.right {
+  right: 0;
+  background: linear-gradient(270deg, rgba(195, 240, 78, 0.5), transparent);
+}
+
+.clip:hover .clip-trim,
+.clip.selected .clip-trim {
+  opacity: 1;
+}
+
+.clip.offline {
+  filter: saturate(0.25);
+  opacity: 0.7;
+  background-image: repeating-linear-gradient(
+    135deg,
+    rgba(255, 122, 102, 0.12) 0 6px,
+    transparent 6px 12px
+  );
+}
+

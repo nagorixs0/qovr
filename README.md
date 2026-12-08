@@ -2,9 +2,14 @@
 
 **Working title.** A local-first, plugin-native video editor for Windows.
 
-> Status: **spike 1** — the preview pipeline runs on real hardware, and an editor shell (splash,
-> menus, media bin, inspector, timeline) is in place. Export, captions, audio mixing and the
-> plugin runtime are still ahead; see [docs/roadmap.md](docs/roadmap.md).
+> Status: **spike 2** — the preview pipeline runs on real hardware, the editor shell is in place, and
+> the timeline now plays, trims, splits and saves a real `.qovr` project (autosave + undo). Export,
+> captions, audio mixing and the plugin runtime are still ahead; see
+> [docs/roadmap.md](docs/roadmap.md).
+>
+> **Working today:** native file import · multi‑track timeline playback (V1/V2 + linked A1) ·
+> drag‑in/out trimming with snapping · split at playhead · delete / ripple delete · undo–redo ·
+> save / open / autosave–restore · WebGPU preview at 1080p60.
 
 ## Run it
 

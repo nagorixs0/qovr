@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import type { Track } from "../types";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { MediaAsset, TimelineClip, Track } from "../types";
 import { formatDuration } from "../lib/format";
 import { Icon } from "./icons";
 
@@ -19,9 +19,17 @@ function waveform(seed: string, count: number): number[] {
 }
 
 const TICK_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800];
+const MIN_CLIP = 0.05;
+
+export interface TrimPatch {
+  start: number;
+  duration: number;
+  inPoint: number;
+}
 
 export function Timeline({
   tracks,
+  assets,
   playhead,
   duration,
   pps,
@@ -29,6 +37,7 @@ export function Timeline({
   selectedClipId,
   onSelectClip,
   onMoveClip,
+  onTrimClip,
   onSplitClip,
   onSeek,
   playing,
@@ -43,6 +52,7 @@ export function Timeline({
   onToggleLock,
 }: {
   tracks: Track[];
+  assets: MediaAsset[];
   playhead: number;
   duration: number;
   pps: number;
@@ -50,6 +60,7 @@ export function Timeline({
   selectedClipId: string | null;
   onSelectClip: (clipId: string | null, trackId: string | null) => void;
   onMoveClip: (clipId: string, start: number) => void;
+  onTrimClip: (clipId: string, patch: TrimPatch, edge: "left" | "right") => void;
   onSplitClip: (clipId: string) => void;
   onSeek: (time: number) => void;
   playing: boolean;
@@ -67,7 +78,18 @@ export function Timeline({
   const contentRef = useRef<HTMLDivElement>(null);
   const scrubRef = useRef(false);
   const dragRef = useRef<{ clipId: string; startX: number; origin: number } | null>(null);
+  const trimRef = useRef<{
+    clipId: string;
+    edge: "left" | "right";
+    startX: number;
+    originStart: number;
+    originDuration: number;
+    originInPoint: number;
+    clip: TimelineClip;
+  } | null>(null);
   const [tool, setTool] = useState<"select" | "blade">("select");
+
+  const assetById = useMemo(() => new Map(assets.map((asset) => [asset.id, asset])), [assets]);
 
   const contentWidth = Math.max(duration * pps + 120, 640);
 
@@ -100,6 +122,61 @@ export function Timeline({
   function stepForZoom(): number {
     const target = 88 / pps;
     return TICK_STEPS.find((step) => step >= target) ?? 3600;
+  }
+
+  /**
+   * Edges that a drag can snap to: every other clip boundary, the playhead and
+   * the timeline origin. Clips linked to the dragged one (same source, same
+   * start) are skipped so a linked pair does not snap to itself.
+   */
+  function snapEdges(exclude: TimelineClip): number[] {
+    const edges = [0, playhead];
+    for (const track of tracks) {
+      for (const clip of track.clips) {
+        if (clip.id === exclude.id) continue;
+        if (clip.assetId === exclude.assetId && Math.abs(clip.start - exclude.start) < 0.01) continue;
+        edges.push(clip.start, clip.start + clip.duration);
+      }
+    }
+    return edges;
+  }
+
+  function snapPoint(value: number, edges: number[]): number {
+    if (!snapping) return value;
+    const tolerance = 8 / pps;
+    let best = value;
+    let bestDistance = tolerance;
+    for (const edge of edges) {
+      const distance = Math.abs(edge - value);
+      if (distance < bestDistance) {
+        best = edge;
+        bestDistance = distance;
+      }
+    }
+    return best;
+  }
+
+  function snapMove(rawStart: number, clip: TimelineClip, edges: number[]): number {
+    let start = rawStart;
+    if (snapping) {
+      const tolerance = 8 / pps;
+      let bestDistance = tolerance;
+      const end = rawStart + clip.duration;
+      for (const edge of edges) {
+        const startDistance = Math.abs(edge - rawStart);
+        if (startDistance < bestDistance) {
+          start = edge;
+          bestDistance = startDistance;
+        }
+        const endDistance = Math.abs(edge - end);
+        if (endDistance < bestDistance) {
+          start = Math.max(0, edge - clip.duration);
+          bestDistance = endDistance;
+        }
+      }
+      if (bestDistance === tolerance) start = Math.round(rawStart * 2) / 2;
+    }
+    return Math.max(0, start);
   }
 
   const tick = stepForZoom();
@@ -269,12 +346,20 @@ export function Timeline({
                 {track.clips.map((clip) => {
                   const selected = clip.id === selectedClipId;
                   const width = Math.max(3, clip.duration * pps);
+                  const asset = assetById.get(clip.assetId);
+                  const offline = asset ? !asset.online : true;
                   return (
                     <div
                       key={clip.id}
-                      className={`clip ${track.kind} ${selected ? "selected" : ""}`}
+                      data-clip-id={clip.id}
+                      data-track-id={track.id}
+                      className={`clip ${track.kind} ${selected ? "selected" : ""} ${
+                        offline ? "offline" : ""
+                      }`}
                       style={{ left: clip.start * pps, width }}
-                      title={`${clip.label} · ${formatDuration(clip.duration)}`}
+                      title={`${clip.label} · ${formatDuration(clip.duration)} · source ${formatDuration(
+                        clip.inPoint,
+                      )}${offline ? " · media offline" : ""}`}
                       onPointerDown={(event) => {
                         event.stopPropagation();
                         if (tool === "blade") {
@@ -293,13 +378,8 @@ export function Timeline({
                       onPointerMove={(event) => {
                         const drag = dragRef.current;
                         if (!drag || drag.clipId !== clip.id) return;
-                        let start = Math.max(0, drag.origin + (event.clientX - drag.startX) / pps);
-                        if (snapping) {
-                          const nearPlayhead = Math.abs(start - playhead) * pps < 8;
-                          start = nearPlayhead
-                            ? playhead
-                            : Math.round(start * 2) / 2;
-                        }
+                        const raw = Math.max(0, drag.origin + (event.clientX - drag.startX) / pps);
+                        const start = snapMove(raw, clip, snapEdges(clip));
                         onMoveClip(clip.id, start);
                       }}
                       onPointerUp={(event) => {
@@ -336,6 +416,111 @@ export function Timeline({
                             />
                           ))}
                         </svg>
+                      )}
+
+                      {!offline && !track.locked && (
+                        <>
+                          <div
+                            className="clip-trim left"
+                            title="Trim in point"
+                            onPointerDown={(event) => {
+                              event.stopPropagation();
+                              onSelectClip(clip.id, track.id);
+                              event.currentTarget.setPointerCapture(event.pointerId);
+                              trimRef.current = {
+                                clipId: clip.id,
+                                edge: "left",
+                                startX: event.clientX,
+                                originStart: clip.start,
+                                originDuration: clip.duration,
+                                originInPoint: clip.inPoint,
+                                clip,
+                              };
+                            }}
+                            onPointerMove={(event) => {
+                              const trim = trimRef.current;
+                              if (!trim || trim.clipId !== clip.id || trim.edge !== "left") return;
+                              const edges = snapEdges(trim.clip);
+                              const rawStart = trim.originStart + (event.clientX - trim.startX) / pps;
+                              const floor = Math.max(0, trim.originStart - trim.originInPoint);
+                              let start = snapPoint(rawStart, edges);
+                              start = Math.max(floor, Math.min(trim.originStart + trim.originDuration - MIN_CLIP, start));
+                              onTrimClip(
+                                clip.id,
+                                {
+                                  start,
+                                  duration: trim.originDuration - (start - trim.originStart),
+                                  inPoint: trim.originInPoint + (start - trim.originStart),
+                                },
+                                "left",
+                              );
+                            }}
+                            onPointerUp={(event) => {
+                              if (trimRef.current?.clipId === clip.id) {
+                                trimRef.current = null;
+                                event.currentTarget.releasePointerCapture(event.pointerId);
+                              }
+                            }}
+                            onPointerCancel={() => {
+                              trimRef.current = null;
+                            }}
+                          />
+                          <div
+                            className="clip-trim right"
+                            title="Trim out point"
+                            onPointerDown={(event) => {
+                              event.stopPropagation();
+                              onSelectClip(clip.id, track.id);
+                              event.currentTarget.setPointerCapture(event.pointerId);
+                              trimRef.current = {
+                                clipId: clip.id,
+                                edge: "right",
+                                startX: event.clientX,
+                                originStart: clip.start,
+                                originDuration: clip.duration,
+                                originInPoint: clip.inPoint,
+                                clip,
+                              };
+                            }}
+                            onPointerMove={(event) => {
+                              const trim = trimRef.current;
+                              if (!trim || trim.clipId !== clip.id || trim.edge !== "right") return;
+                              const edges = snapEdges(trim.clip);
+                              const sourceDuration = assetById.get(clip.assetId)?.duration ?? 0;
+                              const maxDuration =
+                                sourceDuration > 0
+                                  ? Math.max(MIN_CLIP, sourceDuration - trim.originInPoint)
+                                  : Number.POSITIVE_INFINITY;
+                              const rawEnd =
+                                trim.originStart +
+                                trim.originDuration +
+                                (event.clientX - trim.startX) / pps;
+                              const snappedEnd = snapPoint(rawEnd, edges);
+                              const duration = Math.max(
+                                MIN_CLIP,
+                                Math.min(maxDuration, snappedEnd - trim.originStart),
+                              );
+                              onTrimClip(
+                                clip.id,
+                                {
+                                  start: trim.originStart,
+                                  duration,
+                                  inPoint: trim.originInPoint,
+                                },
+                                "right",
+                              );
+                            }}
+                            onPointerUp={(event) => {
+                              if (trimRef.current?.clipId === clip.id) {
+                                trimRef.current = null;
+                                event.currentTarget.releasePointerCapture(event.pointerId);
+                              }
+                            }}
+                            onPointerCancel={() => {
+                              trimRef.current = null;
+                            }}
+                          />
+                        </>
                       )}
                       <div className="clip-edge left" />
                       <div className="clip-edge right" />

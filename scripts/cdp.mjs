@@ -90,9 +90,11 @@ class Cdp {
 }
 
 async function main() {
-  const [command, argument] = process.argv.slice(2);
+  const argv = process.argv.slice(2);
+  const command = argv[0];
+  const argument = argv.slice(1).join(" ");
   if (!command) {
-    console.error("usage: node scripts/cdp.mjs <targets|eval|setfile|key|click|shot|metrics> [argument]");
+    console.error("usage: node scripts/cdp.mjs <targets|eval|setfile|key|click|drag|shot|metrics> [argument]");
     process.exit(2);
   }
 
@@ -133,6 +135,46 @@ async function main() {
       if (!nodeId) throw new Error("file input not found");
       await cdp.send("DOM.setFileInputFiles", { files: [argument], nodeId });
       console.log(JSON.stringify({ ok: true, file: argument }));
+      return;
+    }
+
+    if (command === "drag") {
+      const [from, to] = (argument ?? "").split(/\s+/);
+      const [x1, y1] = (from ?? "").split(",").map(Number);
+      const [x2, y2] = (to ?? "").split(",").map(Number);
+      if (![x1, y1, x2, y2].every(Number.isFinite)) {
+        throw new Error("drag needs 'x1,y1 x2,y2'");
+      }
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: x1, y: y1 });
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mousePressed",
+        x: x1,
+        y: y1,
+        button: "left",
+        buttons: 1,
+        clickCount: 1,
+      });
+      const steps = 14;
+      for (let index = 1; index <= steps; index += 1) {
+        const x = x1 + ((x2 - x1) * index) / steps;
+        const y = y1 + ((y2 - y1) * index) / steps;
+        await cdp.send("Input.dispatchMouseEvent", {
+          type: "mouseMoved",
+          x,
+          y,
+          button: "left",
+          buttons: 1,
+        });
+      }
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mouseReleased",
+        x: x2,
+        y: y2,
+        button: "left",
+        buttons: 0,
+        clickCount: 1,
+      });
+      console.log(JSON.stringify({ ok: true, from: [x1, y1], to: [x2, y2] }));
       return;
     }
 

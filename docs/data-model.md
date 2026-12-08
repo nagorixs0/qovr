@@ -292,3 +292,68 @@ Pretty-printed with stable key order for reviewable diffs. A `.qovrz` export wra
 - Undo restores exact rational time values; no recomputation.
 - Depth: 200 entries or 64 MB, whichever comes first.
 - Autosave never marks the document dirty; undo history survives save/open within a session only (v1).
+
+## 11. Implemented v1 format (current build)
+
+The build shipped so far uses a deliberately small, forward-compatible subset of the schema above so
+that playback, trimming and save/load can be exercised end to end. Everything here is version `1`
+and is written/read by `apps/desktop/src/lib/project.ts`.
+
+```jsonc
+{
+  "app": "qovr",
+  "version": 1,
+  "name": "Demo",
+  "savedAt": 1733673600000,
+  "assets": [
+    { "id": "asset-…", "name": "clip.mp4", "path": "E:\\clips\\clip.mp4",
+      "duration": 123.45, "width": 1920, "height": 1080,
+      "sizeBytes": 897302038, "addedAt": 1733670000000 }
+  ],
+  "tracks": [
+    { "id": "V1", "name": "V1", "kind": "video", "muted": false, "locked": false,
+      "clips": [
+        { "id": "clip-…", "assetId": "asset-…", "label": "clip.mp4",
+          "start": 0, "duration": 5, "inPoint": 2, "kind": "video" }
+      ] }
+  ],
+  "look": { "saturation": 0.12, "vignette": 0.22, "grain": 0.02, "effect": true }
+}
+```
+
+Differences from the aspirational schema, on purpose for now:
+
+- **Time is `number` seconds**, not rationals. Fine until frame-exact export lands.
+- **Assets store a host path**, not a relative path + hash. `online` and the playable URL are derived
+  on load (`path_exists` + `convertFileSrc`), so moved sources open as *offline* instead of failing.
+- **Clips store `inPoint` plus timeline `start`/`duration`.** Trimming left moves `start`, `duration`
+  and `inPoint` together; trimming right only changes `duration`, clamped to the asset duration.
+- **V1/A1 are linked by convention** (same `assetId`, same `start`): moving, trimming, splitting and
+  deleting a clip also applies to its twin. One `<video>` per asset plays audio for the pair.
+- No markers, captions, effects stack, keyframes or transitions in the file yet; those arrive with
+  the effect/keyframe chunks. Unknown keys should be preserved once a real validator exists.
+
+### Autosave envelope
+
+Autosave is a small wrapper around the project so a restore can also recover the file path and
+whether the document had unsaved edits:
+
+```jsonc
+{ "kind": "qovr-autosave", "savedAt": 1733673600000,
+  "filePath": "E:\\projects\\Demo.qovr", "dirty": true,
+  "project": "{ …serialized ProjectFile… }" }
+```
+
+On boot the app reads the latest autosave, hydrates it, and only restores when it contains assets or
+clips. An empty autosave is treated as "no project" so a fresh launch is clean. Autosave never clears
+the dirty marker; it only records it. Saving, New and Open clear it.
+
+### Playback clock
+
+Playback is wall-clock master: a `requestAnimationFrame` loop advances `playhead += dt * rate` and
+maps timeline seconds to source seconds via `clip.inPoint + (t − clip.start)`. The `<video>` for the
+topmost unmuted clip under the playhead is slaved to that clock (seek when drift exceeds 250 ms while
+playing, 20 ms while paused). Gaps and offline clips render a cleared canvas. Rendering targets
+(`V2`…`V1`) are chosen top-down, so the topmost track wins; per-track mute is respected in playback
+and compositing.
+

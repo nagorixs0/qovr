@@ -1,6 +1,6 @@
 import type { Capabilities } from "../spike/capabilities";
 import type { PreviewMode, PreviewParams, PreviewStats } from "../spike/renderer";
-import type { InspectorTab, MediaAsset } from "../types";
+import type { InspectorTab, MediaAsset, TimelineClip } from "../types";
 import { formatBytes, formatDuration, formatTimecode } from "../lib/format";
 import { Icon } from "./icons";
 
@@ -51,6 +51,7 @@ export function Inspector({
   tab,
   onTab,
   asset,
+  clip,
   stats,
   capabilities,
   gpuState,
@@ -72,6 +73,7 @@ export function Inspector({
   tab: InspectorTab;
   onTab: (tab: InspectorTab) => void;
   asset: MediaAsset | null;
+  clip: TimelineClip | null;
   stats: PreviewStats | null;
   capabilities: Capabilities | null;
   gpuState: "init" | "ready" | "error";
@@ -113,7 +115,11 @@ export function Inspector({
             <div className="panel-section">
               <div className="section-head">
                 <span>Source</span>
-                {asset && <span className="badge">linked</span>}
+                {asset && (
+                  <span className={`badge ${asset.online ? "" : "bad"}`}>
+                    {asset.online ? "linked" : "offline"}
+                  </span>
+                )}
               </div>
               {asset ? (
                 <>
@@ -136,6 +142,52 @@ export function Inspector({
               ) : (
                 <p className="empty-note">No clip selected. Import media to inspect it.</p>
               )}
+            </div>
+
+            {clip && (
+              <div className="panel-section">
+                <div className="section-head">
+                  <span>Clip</span>
+                  <span className="badge">{formatDuration(clip.duration)}</span>
+                </div>
+                <dl className="kv compact">
+                  <dt>Starts at</dt>
+                  <dd>{formatTimecode(clip.start)}</dd>
+                  <dt>Source in</dt>
+                  <dd>{formatTimecode(clip.inPoint)}</dd>
+                  <dt>Source out</dt>
+                  <dd>{formatTimecode(clip.inPoint + clip.duration)}</dd>
+                  <dt>Linked audio</dt>
+                  <dd>{clip.kind === "video" ? "A1 mirror" : "V1 mirror"}</dd>
+                </dl>
+              </div>
+            )}
+
+            <div className="panel-section">
+              <div className="section-head">
+                <span>Preview source</span>
+              </div>
+              <div className="segmented wide">
+                <button
+                  type="button"
+                  className={`seg ${mode === "pattern" ? "active" : ""}`}
+                  onClick={() => onMode("pattern")}
+                >
+                  Test pattern
+                </button>
+                <button
+                  type="button"
+                  className={`seg ${mode === "video" ? "active" : ""}`}
+                  onClick={() => onMode("video")}
+                  disabled={!asset}
+                >
+                  Timeline
+                </button>
+              </div>
+              <p className="empty-note">
+                Timeline preview composites the topmost video track under the playhead. Blank gaps
+                render black.
+              </p>
             </div>
 
             <div className="panel-section">

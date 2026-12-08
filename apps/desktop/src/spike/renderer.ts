@@ -1,6 +1,6 @@
 import { PREVIEW_SHADER } from "./shader";
 
-export type PreviewMode = "pattern" | "video";
+export type PreviewMode = "pattern" | "video" | "blank";
 
 export interface PreviewParams {
   saturation: number;
@@ -173,7 +173,7 @@ export class PreviewRenderer {
 
   setMode(mode: PreviewMode): void {
     this.mode = mode;
-    if (mode === "pattern") {
+    if (mode === "pattern" || mode === "blank") {
       this.configureSurface(1280, 720);
     } else if (this.video && this.video.videoWidth > 0) {
       this.configureSurface(this.video.videoWidth, this.video.videoHeight);
@@ -278,12 +278,18 @@ export class PreviewRenderer {
 
     this.ensureTexture(width, height);
     const started = performance.now();
-    this.device.queue.copyExternalImageToTexture(
-      { source: video },
-      { texture: this.texture },
-      [width, height],
-    );
-    this.uploadMs = performance.now() - started;
+    try {
+      this.device.queue.copyExternalImageToTexture(
+        { source: video },
+        { texture: this.texture },
+        [width, height],
+      );
+      this.uploadMs = performance.now() - started;
+    } catch {
+      // A cross-origin frame can be rejected until the element is CORS-clean or
+      // fully decoded. Keep the last good frame instead of breaking the loop.
+      this.dirty = false;
+    }
   }
 
   private updateUniforms(now: number): void {
@@ -291,7 +297,7 @@ export class PreviewRenderer {
     uniforms[0] = this.canvas.width;
     uniforms[1] = this.canvas.height;
     uniforms[2] = (now - this.startedAt) / 1000;
-    uniforms[3] = this.mode === "pattern" ? 1 : 0;
+    uniforms[3] = this.mode === "pattern" ? 1 : this.mode === "blank" ? 2 : 0;
     uniforms[4] = this.params.saturation;
     uniforms[5] = this.params.vignette;
     uniforms[6] = this.params.grain;

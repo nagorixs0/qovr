@@ -85,12 +85,15 @@ export function MediaPanel({
                   const hue = hueFor(asset.name);
                   const active = asset.id === activeAssetId;
                   return (
-                    <li key={asset.id} className={`asset ${active ? "active" : ""}`}>
+                    <li
+                      key={asset.id}
+                      className={`asset ${active ? "active" : ""} ${asset.online ? "" : "offline"}`}
+                    >
                       <button
                         type="button"
                         className="asset-main"
                         onClick={() => onActivate(asset)}
-                        title={`Preview ${asset.name}`}
+                        title={asset.online ? `Show ${asset.name}` : `${asset.name} — source missing`}
                       >
                         <span
                           className="asset-thumb"
@@ -104,8 +107,14 @@ export function MediaPanel({
                         <span className="asset-meta">
                           <strong title={asset.name}>{asset.name}</strong>
                           <small>
-                            {asset.width > 0 ? `${asset.width}×${asset.height}` : "audio"} ·{" "}
-                            {formatBytes(asset.sizeBytes)}
+                            {asset.online ? (
+                              <>
+                                {asset.width > 0 ? `${asset.width}×${asset.height}` : "audio"} ·{" "}
+                                {formatBytes(asset.sizeBytes)}
+                              </>
+                            ) : (
+                              <span className="offline-note">offline · source missing</span>
+                            )}
                           </small>
                         </span>
                       </button>
@@ -139,7 +148,7 @@ export function MediaPanel({
               </dl>
             ) : (
               <dl className="kv compact">
-                <dt>Clips</dt>
+                <dt>Sources</dt>
                 <dd>{assets.length}</dd>
                 <dt>Codec path</dt>
                 <dd>WebCodecs / &lt;video&gt;</dd>
