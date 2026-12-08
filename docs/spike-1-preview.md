@@ -83,6 +83,24 @@ Takeaways:
 - The clamp at 60 fps is the source rate, not a ceiling: the renderer itself still reports ~150+
   fps on the 1080p texture.
 
+### Second file (1.96 GB, 19:25) and multi-import
+
+Second file: `E:\Edited Vid\5gamesfataedit\5gamesfataedit.mp4` — 1920×1080, 60p, ~14 Mbps,
+1.96 GB, imported alongside the first clip in the same session.
+
+| Measurement | Result |
+|---|---|
+| Metadata + bin entry | instant; two assets, four timeline clips |
+| Switching preview source | works, renderer reconfigures to the new 1080p texture |
+| Render rate | 192–196 fps |
+| Seek to 5 min / 16 min | 73 ms / 53 ms, exact frames |
+| 2-minute soak | 0 dropped out of 10,658 frames |
+| WebView2 working set | 1.10 → 1.11 GB over 60 s (flat) |
+
+The 1.1 GB figure is the whole WebView2 process group (GPU + renderer + media cache) with a 2 GB
+source mounted; the JS heap itself stayed around 23 MB. Long-session memory work belongs in
+spike 2 when frame ring buffers replace `<video>`.
+
 ## Exit criteria
 
 - WebGPU device acquired in WebView2, no device-lost events during a 5-minute session.

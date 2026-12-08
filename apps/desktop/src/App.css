@@ -1533,6 +1533,8 @@ input[type="range"]:disabled::-webkit-slider-thumb {
   flex: 1;
   min-height: 0;
   display: flex;
+  overflow-y: auto;
+  overflow-x: hidden;
 }
 
 .tl-gutter {

@@ -163,7 +163,7 @@ export function Timeline({
           <button
             type="button"
             className="tool"
-            onClick={() => onPps(Math.max(2, pps / 1.3))}
+            onClick={() => onPps(Math.max(0.4, pps / 1.3))}
             title="Zoom out"
           >
             <Icon name="minus" size={15} />
@@ -173,7 +173,7 @@ export function Timeline({
             className="tool wide"
             onClick={() => {
               const width = scrollRef.current?.clientWidth ?? 900;
-              onPps(Math.max(2, Math.min(160, (width - 40) / Math.max(duration, 1))));
+              onPps(Math.max(0.4, Math.min(160, (width - 40) / Math.max(duration, 1))));
             }}
             title="Fit timeline"
           >

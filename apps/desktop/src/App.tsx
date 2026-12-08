@@ -395,7 +395,12 @@ function App() {
       if (created.length > 0) {
         setAssets((previous) => [...previous, ...created]);
         setTracks((previous) => created.reduce((next, asset) => appendAsset(next, asset), previous));
-        if (!activeAssetRef.current) activateAsset(created[0]);
+        if (!activeAssetRef.current) {
+          const span = Math.max(created[0].duration, 1);
+          const width = Math.max(window.innerWidth - 220, 480);
+          setPps(Math.max(0.4, Math.min(60, width / span)));
+          activateAsset(created[0]);
+        }
       }
       setImporting(false);
     },
