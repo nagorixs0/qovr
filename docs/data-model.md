@@ -1,4 +1,4 @@
-# Cutline — Data Model
+# QOVR — Data Model
 
 Status: draft v0.1 · Related: [architecture](architecture.md), [plugin-api](plugin-api.md)
 
@@ -275,7 +275,7 @@ Rust validates: paths exist and are inside allowed roots, effect IDs resolve to 
 }
 ```
 
-Pretty-printed with stable key order for reviewable diffs. A `.cutlinez` export wraps the folder in a zip for sharing.
+Pretty-printed with stable key order for reviewable diffs. A `.qovrz` export wraps the folder in a zip for sharing.
 
 ## 9. Validation and migrations
 

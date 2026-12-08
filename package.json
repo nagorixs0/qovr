@@ -1,12 +1,12 @@
 {
-  "name": "cutline",
+  "name": "qovr",
   "private": true,
   "version": "0.0.0",
   "packageManager": "pnpm@12.26.0",
   "scripts": {
-    "dev": "pnpm --filter @cutline/desktop dev",
-    "build": "pnpm --filter @cutline/desktop build",
-    "typecheck": "pnpm --filter @cutline/desktop typecheck",
-    "tauri": "pnpm --filter @cutline/desktop tauri"
+    "dev": "pnpm --filter @qovr/desktop dev",
+    "build": "pnpm --filter @qovr/desktop build",
+    "typecheck": "pnpm --filter @qovr/desktop typecheck",
+    "tauri": "pnpm --filter @qovr/desktop tauri"
   }
 }

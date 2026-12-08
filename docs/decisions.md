@@ -1,4 +1,4 @@
-# Cutline — Decision Log (ADRs)
+# QOVR — Decision Log (ADRs)
 
 Format: context → decision → consequences. Status: accepted unless noted.
 
@@ -96,7 +96,7 @@ Format: context → decision → consequences. Status: accepted unless noted.
 
 **Context**: Projects are edited constantly, autosaved, and ideally diffable/recoverable.
 
-**Decision**: `.cutline/` folder with `project.json`, `.bak`, `autosave/`, and a `cache/` subtree; zip variant for sharing.
+**Decision**: `.qovr/` folder with `project.json`, `.bak`, `autosave/`, and a `cache/` subtree; zip variant for sharing.
 
 **Consequences**
 - + Human-readable, diffable, easy recovery, trivial fixtures for tests.

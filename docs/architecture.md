@@ -1,4 +1,4 @@
-# Cutline — Architecture
+# QOVR — Architecture
 
 Status: draft v0.1 · Scope: Windows 11 first · Related: [data-model](data-model.md), [plugin-api](plugin-api.md), [decisions](decisions.md), [roadmap](roadmap.md)
 
@@ -204,7 +204,7 @@ Details: [plugin-api.md](plugin-api.md).
 Project is a folder:
 
 ```
-MyProject.cutline/
+MyProject.qovr/
   project.json          # schemaVersion + document
   project.json.bak      # previous good version
   autosave/             # rolling snapshots (last 20)

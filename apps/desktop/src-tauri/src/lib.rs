@@ -4,7 +4,7 @@ use std::path::PathBuf;
 /// OS temp directory so a spike run can be verified from the outside.
 #[tauri::command]
 fn save_report(contents: String) -> Result<String, String> {
-    let path: PathBuf = std::env::temp_dir().join("cutline-spike-report.json");
+    let path: PathBuf = std::env::temp_dir().join("qovr-spike-report.json");
     std::fs::write(&path, contents).map_err(|error| error.to_string())?;
     Ok(path.to_string_lossy().into_owned())
 }

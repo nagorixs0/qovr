@@ -1,4 +1,4 @@
-# Cutline — Plugin API
+# QOVR — Plugin API
 
 Status: draft v0.1 · Related: [architecture](architecture.md), [data-model](data-model.md)
 
@@ -25,7 +25,7 @@ my-plugin/
   LICENSE
 ```
 
-Installed under `%APPDATA%/Cutline/plugins/<id>/`. Dev mode can load from an arbitrary folder with hot reload.
+Installed under `%APPDATA%/QOVR/plugins/<id>/`. Dev mode can load from an arbitrary folder with hot reload.
 
 ## 3. Manifest
 
@@ -139,7 +139,7 @@ ABI (module exports):
 
 ```ts
 // Host-provided global inside the sandbox
-cutline.ready.then(async (api) => {
+qovr.ready.then(async (api) => {
   const clip = await api.selection.getActiveClip();
   api.panels.setTitle('Waveform Color');
   api.commands.register('waveformColor.apply', async () => {
@@ -194,13 +194,13 @@ Signing (optional in v1): Ed25519 signature of the package hash; unsigned plugin
 
 ```powershell
 # scaffold (planned CLI)
-pnpm create cutline-plugin my-effect --type gpu-effect
+pnpm create qovr-plugin my-effect --type gpu-effect
 pnpm --dir my-effect dev        # links into the running app, hot reload
 pnpm --dir my-effect test       # golden-image tests against the host harness
 pnpm --dir my-effect pack       # zip + manifest hash (+ signature)
 ```
 
-- SDK: `@cutline/plugin-sdk` (types, RPC client, param helpers), `@cutline/plugin-test` (headless wgpu renderer + golden images).
+- SDK: `@qovr/plugin-sdk` (types, RPC client, param helpers), `@qovr/plugin-test` (headless wgpu renderer + golden images).
 - Example plugins shipped in-repo: `vignette` (GPU), `waveform-color` (panel), `silence-cutter` (command + project.write).
 - Docs include a 10-minute tutorial and the full effect param reference.
 

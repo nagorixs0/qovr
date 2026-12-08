@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type DragEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import "./App.css";
 import { probeCapabilities, type Capabilities } from "./spike/capabilities";
@@ -8,6 +8,21 @@ import {
   type PreviewParams,
   type PreviewStats,
 } from "./spike/renderer";
+import { Splash } from "./ui/Splash";
+import { MenuBar, type MenuDef } from "./ui/MenuBar";
+import { MediaPanel } from "./ui/MediaPanel";
+import { Inspector } from "./ui/Inspector";
+import { Timeline } from "./ui/Timeline";
+import { AboutDialog, ExportDialog, ShortcutsDialog } from "./ui/Dialogs";
+import { Icon, LogoMark } from "./ui/icons";
+import { formatDuration, formatTimecode } from "./lib/format";
+import type {
+  InspectorTab,
+  LibraryTab,
+  MediaAsset,
+  TimelineClip,
+  Track,
+} from "./types";
 
 const DEFAULT_PARAMS: PreviewParams = {
   saturation: 0.12,
@@ -16,17 +31,91 @@ const DEFAULT_PARAMS: PreviewParams = {
   effect: true,
 };
 
-function formatTime(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 0) return "0:00.00";
-  const minutes = Math.floor(seconds / 60);
-  const whole = Math.floor(seconds % 60);
-  const hundredths = Math.floor((seconds % 1) * 100);
-  return `${minutes}:${String(whole).padStart(2, "0")}.${String(hundredths).padStart(2, "0")}`;
+const FRAME = 1 / 60;
+const PROJECT_NAME = "Untitled Project";
+
+let uidCounter = 0;
+function uid(prefix: string): string {
+  uidCounter += 1;
+  return `${prefix}-${Date.now().toString(36)}-${uidCounter.toString(36)}`;
 }
 
-function round(value: number, digits = 1): string {
-  if (!Number.isFinite(value)) return "—";
-  return value.toFixed(digits);
+const INITIAL_TRACKS: Track[] = [
+  { id: "V2", name: "V2", kind: "video", muted: false, locked: false, clips: [] },
+  { id: "V1", name: "V1", kind: "video", muted: false, locked: false, clips: [] },
+  { id: "A1", name: "A1", kind: "audio", muted: false, locked: false, clips: [] },
+  { id: "A2", name: "A2", kind: "audio", muted: false, locked: false, clips: [] },
+];
+
+function probeMedia(url: string): Promise<{ duration: number; width: number; height: number } | null> {
+  return new Promise((resolve) => {
+    const probe = document.createElement("video");
+    probe.preload = "metadata";
+    probe.muted = true;
+    let settled = false;
+
+    const finish = (value: { duration: number; width: number; height: number } | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      probe.removeAttribute("src");
+      probe.load();
+      resolve(value);
+    };
+
+    const timer = window.setTimeout(() => finish(null), 10000);
+    probe.onloadedmetadata = () =>
+      finish({
+        duration: Number.isFinite(probe.duration) ? probe.duration : 0,
+        width: probe.videoWidth,
+        height: probe.videoHeight,
+      });
+    probe.onerror = () => finish(null);
+    probe.src = url;
+  });
+}
+
+function appendAsset(tracks: Track[], asset: MediaAsset): Track[] {
+  const videoTrack = tracks.find((track) => track.id === "V1") ?? tracks.find((t) => t.kind === "video");
+  if (!videoTrack) return tracks;
+  const start = videoTrack.clips.reduce((end, clip) => Math.max(end, clip.start + clip.duration), 0);
+  const audioTrack = tracks.find((track) => track.id === "A1");
+
+  return tracks.map((track) => {
+    if (track.id === videoTrack.id) {
+      return {
+        ...track,
+        clips: [
+          ...track.clips,
+          {
+            id: uid("clip"),
+            assetId: asset.id,
+            label: asset.name,
+            start,
+            duration: asset.duration,
+            kind: "video" as const,
+          },
+        ],
+      };
+    }
+    if (audioTrack && track.id === audioTrack.id) {
+      return {
+        ...track,
+        clips: [
+          ...track.clips,
+          {
+            id: uid("clip"),
+            assetId: asset.id,
+            label: asset.name,
+            start,
+            duration: asset.duration,
+            kind: "audio" as const,
+          },
+        ],
+      };
+    }
+    return track;
+  });
 }
 
 async function copyText(text: string): Promise<boolean> {
@@ -38,7 +127,6 @@ async function copyText(text: string): Promise<boolean> {
   } catch {
     // fall through to the textarea fallback
   }
-
   try {
     const area = document.createElement("textarea");
     area.value = text;
@@ -59,8 +147,10 @@ function App() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const rendererRef = useRef<PreviewRenderer | null>(null);
-  const objectUrlRef = useRef<string | null>(null);
+  const objectUrlsRef = useRef<string[]>([]);
   const seekStartRef = useRef<number | null>(null);
+  const activeAssetRef = useRef<string | null>(null);
+  const reportSavedRef = useRef(false);
 
   const [gpuState, setGpuState] = useState<"init" | "ready" | "error">("init");
   const [gpuError, setGpuError] = useState("");
@@ -70,15 +160,54 @@ function App() {
   const [params, setParams] = useState<PreviewParams>(DEFAULT_PARAMS);
   const paramsRef = useRef(params);
 
-  const [videoName, setVideoName] = useState("");
-  const [hasVideo, setHasVideo] = useState(false);
+  const [assets, setAssets] = useState<MediaAsset[]>([]);
+  const [activeAssetId, setActiveAssetId] = useState<string | null>(null);
+  const [tracks, setTracks] = useState<Track[]>(INITIAL_TRACKS);
+  const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
+
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [seekMs, setSeekMs] = useState<number | null>(null);
+  const [volume, setVolume] = useState(0.8);
+  const [muted, setMuted] = useState(true);
+  const [playbackRate, setPlaybackRate] = useState(1);
+  const [loop, setLoop] = useState(false);
+
+  const [splashDone, setSplashDone] = useState(false);
+  const [dialog, setDialog] = useState<"export" | "shortcuts" | "about" | null>(null);
+  const [panels, setPanels] = useState({ media: true, inspector: true, timeline: true });
+  const [libraryTab, setLibraryTab] = useState<LibraryTab>("media");
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("video");
+  const [pps, setPps] = useState(14);
+  const [snapping, setSnapping] = useState(true);
+  const [inPoint, setInPoint] = useState<number | null>(null);
+  const [outPoint, setOutPoint] = useState<number | null>(null);
+  const [showSafe, setShowSafe] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [copied, setCopied] = useState(false);
-  const reportSavedRef = useRef(false);
+
+  const activeAsset = useMemo(
+    () => assets.find((asset) => asset.id === activeAssetId) ?? null,
+    [assets, activeAssetId],
+  );
+
+  const timelineDuration = useMemo(() => {
+    const end = tracks.reduce(
+      (max, track) =>
+        track.clips.reduce((inner, clip) => Math.max(inner, clip.start + clip.duration), max),
+      0,
+    );
+    return Math.max(30, end);
+  }, [tracks]);
+
+  const clipCount = useMemo(
+    () => tracks.reduce((count, track) => count + track.clips.length, 0),
+    [tracks],
+  );
+
+  const hasMedia = Boolean(activeAsset);
 
   useEffect(() => {
     paramsRef.current = params;
@@ -114,6 +243,10 @@ function App() {
         setGpuState("error");
         setGpuError(error instanceof Error ? error.message : String(error));
       });
+
+    return () => {
+      disposed = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -123,7 +256,7 @@ function App() {
         if (!disposed) setCapabilities(next);
       })
       .catch(() => {
-        // Capability probing is diagnostic only; the renderer reports the actionable error.
+        // Diagnostic only; the renderer surfaces the actionable error.
       });
     return () => {
       disposed = true;
@@ -138,10 +271,11 @@ function App() {
     if (!("__TAURI_INTERNALS__" in window)) return;
     reportSavedRef.current = true;
     const report = {
-      app: "cutline",
+      app: "qovr",
       spike: "spike-1-preview",
       runtime: "tauri-webview2",
       timestamp: new Date().toISOString(),
+      project: PROJECT_NAME,
       userAgent: navigator.userAgent,
       renderTarget: `${stats.width}x${stats.height}`,
       adapter: stats.adapter,
@@ -157,7 +291,7 @@ function App() {
 
   useEffect(() => {
     return () => {
-      if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
+      for (const url of objectUrlsRef.current) URL.revokeObjectURL(url);
       rendererRef.current?.destroy();
       rendererRef.current = null;
     };
@@ -181,100 +315,285 @@ function App() {
     };
   }, []);
 
-  function loadFile(file: File): void {
-    const looksLikeVideo =
-      file.type.startsWith("video/") || /\.(mp4|m4v|mov|webm|mkv|avi)$/i.test(file.name);
-    if (!looksLikeVideo) return;
+  useEffect(() => {
+    document.title = `${PROJECT_NAME} · QOVR`;
+  }, []);
 
+  const seekTo = useCallback((value: number) => {
     const video = videoRef.current;
     if (!video) return;
+    const target = Math.max(0, Math.min(video.duration || 0, value));
+    seekStartRef.current = performance.now();
+    video.currentTime = target;
+    setCurrentTime(target);
+  }, []);
 
-    if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
-    const url = URL.createObjectURL(file);
-    objectUrlRef.current = url;
-
-    setVideoName(file.name);
-    setCurrentTime(0);
-    setDuration(0);
-    setSeekMs(null);
-    setStats(null);
-    setMode("video");
-
-    video.src = url;
-    video.load();
-    video.play().catch(() => {
-      // Autoplay can be blocked; the Play button still works.
-    });
-    video.currentTime = 0;
-  }
-
-  function handleVideoMetadata(): void {
+  const togglePlay = useCallback(() => {
     const video = videoRef.current;
-    if (!video) return;
-    setDuration(Number.isFinite(video.duration) ? video.duration : 0);
-    setHasVideo(video.videoWidth > 0 && video.videoHeight > 0);
-
-    const renderer = rendererRef.current;
-    renderer?.setVideo(video);
-    renderer?.setMode("video");
-    renderer?.markDirty();
-    renderer?.resetStats();
-  }
-
-  function togglePlay(): void {
-    const video = videoRef.current;
-    if (!video || !hasVideo) return;
+    if (!video || !activeAssetRef.current) return;
     if (video.paused) {
       void video.play().catch(() => undefined);
     } else {
       video.pause();
     }
-  }
+  }, []);
 
-  function showPattern(): void {
-    videoRef.current?.pause();
-    rendererRef.current?.setMode("pattern");
-    setMode("pattern");
-  }
+  const stepFrame = useCallback(
+    (direction: number) => {
+      seekTo((videoRef.current?.currentTime ?? 0) + direction * FRAME);
+    },
+    [seekTo],
+  );
 
-  function showVideo(): void {
-    if (!hasVideo) return;
-    rendererRef.current?.setMode("video");
-    setMode("video");
-  }
-
-  function seekTo(value: number): void {
+  const activateAsset = useCallback((asset: MediaAsset) => {
     const video = videoRef.current;
-    if (!video || !hasVideo) return;
-    seekStartRef.current = performance.now();
-    video.currentTime = value;
-    setCurrentTime(value);
-  }
+    if (!video) return;
+    activeAssetRef.current = asset.id;
+    setActiveAssetId(asset.id);
+    setMode("video");
+    rendererRef.current?.setMode("video");
+    if (video.src !== asset.url) {
+      video.src = asset.url;
+      video.load();
+    }
+    setCurrentTime(0);
+    setDuration(asset.duration);
+    setSeekMs(null);
+    video.currentTime = 0;
+    void video.play().catch(() => undefined);
+  }, []);
 
-  function handleSeeked(): void {
+  const importFiles = useCallback(
+    async (files: File[]) => {
+      if (files.length === 0) return;
+      setImporting(true);
+      const created: MediaAsset[] = [];
+      for (const file of files) {
+        const looksLikeVideo =
+          file.type.startsWith("video/") || /\.(mp4|m4v|mov|webm|mkv|avi)$/i.test(file.name);
+        if (!looksLikeVideo) continue;
+
+        const url = URL.createObjectURL(file);
+        const info = await probeMedia(url);
+        if (!info) {
+          URL.revokeObjectURL(url);
+          continue;
+        }
+        objectUrlsRef.current.push(url);
+        created.push({
+          id: uid("asset"),
+          name: file.name,
+          url,
+          duration: info.duration,
+          width: info.width,
+          height: info.height,
+          sizeBytes: file.size,
+          addedAt: Date.now(),
+        });
+      }
+
+      if (created.length > 0) {
+        setAssets((previous) => [...previous, ...created]);
+        setTracks((previous) => created.reduce((next, asset) => appendAsset(next, asset), previous));
+        if (!activeAssetRef.current) activateAsset(created[0]);
+      }
+      setImporting(false);
+    },
+    [activateAsset],
+  );
+
+  const addAssetToTimeline = useCallback((asset: MediaAsset) => {
+    setTracks((previous) => appendAsset(previous, asset));
+  }, []);
+
+  const handleVideoMetadata = useCallback(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    setDuration(Number.isFinite(video.duration) ? video.duration : 0);
+    const renderer = rendererRef.current;
+    renderer?.setVideo(video);
+    renderer?.setMode("video");
+    renderer?.markDirty();
+    renderer?.resetStats();
+  }, []);
+
+  const handleSeeked = useCallback(() => {
     if (seekStartRef.current !== null) {
       setSeekMs(performance.now() - seekStartRef.current);
       seekStartRef.current = null;
     }
     rendererRef.current?.markDirty();
-  }
+  }, []);
 
-  function handleDrop(event: DragEvent<HTMLDivElement>): void {
-    event.preventDefault();
-    setDragging(false);
-    const file = event.dataTransfer.files?.[0];
-    if (file) loadFile(file);
-  }
+  const showPattern = useCallback(() => {
+    videoRef.current?.pause();
+    rendererRef.current?.setMode("pattern");
+    setMode("pattern");
+  }, []);
 
-  async function copyReport(): Promise<void> {
+  const showVideo = useCallback(() => {
+    if (!activeAssetRef.current) return;
+    rendererRef.current?.setMode("video");
+    setMode("video");
+    rendererRef.current?.markDirty();
+  }, []);
+
+  const handleDrop = useCallback(
+    (event: DragEvent<HTMLDivElement>) => {
+      event.preventDefault();
+      setDragging(false);
+      const files = Array.from(event.dataTransfer.files ?? []);
+      if (files.length > 0) void importFiles(files);
+    },
+    [importFiles],
+  );
+
+  const moveClip = useCallback((clipId: string, start: number) => {
+    setTracks((previous) =>
+      previous.map((track) => ({
+        ...track,
+        clips: track.clips.map((clip) =>
+          clip.id === clipId ? { ...clip, start: Math.max(0, start) } : clip,
+        ),
+      })),
+    );
+  }, []);
+
+  const splitClip = useCallback((clipId: string) => {
+    const video = videoRef.current;
+    const cut = video?.currentTime ?? 0;
+
+    setTracks((previous) => {
+      let assetId: string | null = null;
+      let origin = 0;
+      let linkAudio = false;
+      for (const track of previous) {
+        const found = track.clips.find((clip) => clip.id === clipId);
+        if (found) {
+          assetId = found.assetId;
+          origin = found.start;
+          linkAudio = found.kind === "video";
+          break;
+        }
+      }
+      if (!assetId) return previous;
+
+      return previous.map((track) => {
+        const nextClips: TimelineClip[] = [];
+        for (const clip of track.clips) {
+          const isTarget = clip.id === clipId;
+          const isLinkedTwin =
+            linkAudio && clip.assetId === assetId && Math.abs(clip.start - origin) < 0.01;
+          const inside = cut > clip.start + 0.02 && cut < clip.start + clip.duration - 0.02;
+          if ((isTarget || isLinkedTwin) && inside) {
+            nextClips.push({ ...clip, duration: cut - clip.start });
+            nextClips.push({
+              ...clip,
+              id: uid("clip"),
+              start: cut,
+              duration: clip.start + clip.duration - cut,
+            });
+          } else {
+            nextClips.push(clip);
+          }
+        }
+        return { ...track, clips: nextClips };
+      });
+    });
+  }, []);
+
+  const deleteClip = useCallback(() => {
+    if (!selectedClipId) return;
+    setTracks((previous) => {
+      const target = previous
+        .flatMap((track) => track.clips)
+        .find((clip) => clip.id === selectedClipId);
+      return previous.map((track) => ({
+        ...track,
+        clips: track.clips.filter((clip) => {
+          if (clip.id === selectedClipId) return false;
+          // Split twins share the source asset and start; delete them together.
+          if (
+            target &&
+            clip.assetId === target.assetId &&
+            Math.abs(clip.start - target.start) < 0.01
+          ) {
+            return false;
+          }
+          return true;
+        }),
+      }));
+    });
+    setSelectedClipId(null);
+  }, [selectedClipId]);
+
+  const splitAtPlayhead = useCallback(() => {
+    const time = videoRef.current?.currentTime ?? currentTime;
+    for (const track of tracks) {
+      for (const clip of track.clips) {
+        if (clip.id === selectedClipId) {
+          splitClip(clip.id);
+          return;
+        }
+        if (time > clip.start + 0.02 && time < clip.start + clip.duration - 0.02) {
+          splitClip(clip.id);
+          return;
+        }
+      }
+    }
+  }, [currentTime, selectedClipId, splitClip, tracks]);
+
+  const addTrack = useCallback(() => {
+    setTracks((previous) => {
+      const videoTracks = previous.filter((track) => track.kind === "video");
+      const name = `V${videoTracks.length + 1}`;
+      return [
+        { id: name, name, kind: "video", muted: false, locked: false, clips: [] },
+        ...previous,
+      ];
+    });
+  }, []);
+
+  const toggleTrack = useCallback((trackId: string, field: "muted" | "locked") => {
+    setTracks((previous) =>
+      previous.map((track) =>
+        track.id === trackId ? { ...track, [field]: !track[field] } : track,
+      ),
+    );
+  }, []);
+
+  const handleVolume = useCallback((value: number) => {
+    const video = videoRef.current;
+    setVolume(value);
+    if (video) video.volume = value;
+  }, []);
+
+  const handleMuted = useCallback((value: boolean) => {
+    const video = videoRef.current;
+    setMuted(value);
+    if (video) video.muted = value;
+  }, []);
+
+  const handleRate = useCallback((rate: number) => {
+    const video = videoRef.current;
+    setPlaybackRate(rate);
+    if (video) video.playbackRate = rate;
+  }, []);
+
+  const clearRange = useCallback(() => {
+    setInPoint(null);
+    setOutPoint(null);
+  }, []);
+
+  const copyReport = useCallback(async () => {
     const report = {
-      app: "cutline",
+      app: "qovr",
       spike: "spike-1-preview",
       timestamp: new Date().toISOString(),
       gpuState,
       gpuError: gpuError || undefined,
       mode,
-      media: videoName || undefined,
+      activeAsset: activeAsset?.name,
       seekMs: seekMs ?? undefined,
       capabilities,
       stats,
@@ -283,33 +602,316 @@ function App() {
     const ok = await copyText(JSON.stringify(report, null, 2));
     setCopied(ok);
     if (ok) window.setTimeout(() => setCopied(false), 2000);
-  }
+  }, [activeAsset, capabilities, gpuError, gpuState, mode, seekMs, stats]);
+
+  const openExport = useCallback(() => setDialog("export"), []);
+  const ensureInspector = useCallback(() => setPanels((p) => ({ ...p, inspector: true })), []);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target;
+      if (target instanceof HTMLElement && target.closest("input, textarea, select, button, [contenteditable='true']")) return;
+      if (!splashDone) return;
+
+      if (event.key === "Escape") {
+        setDialog(null);
+        setSelectedClipId(null);
+        return;
+      }
+      if (event.key === "?") {
+        event.preventDefault();
+        setDialog("shortcuts");
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "e") {
+        event.preventDefault();
+        setDialog("export");
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "i") {
+        event.preventDefault();
+        fileInputRef.current?.click();
+        return;
+      }
+
+      switch (event.key) {
+        case " ":
+          event.preventDefault();
+          togglePlay();
+          break;
+        case "ArrowLeft":
+          event.preventDefault();
+          if (event.shiftKey) seekTo((videoRef.current?.currentTime ?? 0) - 1);
+          else stepFrame(-1);
+          break;
+        case "ArrowRight":
+          event.preventDefault();
+          if (event.shiftKey) seekTo((videoRef.current?.currentTime ?? 0) + 1);
+          else stepFrame(1);
+          break;
+        case "Home":
+          event.preventDefault();
+          seekTo(0);
+          break;
+        case "End":
+          event.preventDefault();
+          seekTo(videoRef.current?.duration ?? 0);
+          break;
+        case "i":
+        case "I":
+          setInPoint(videoRef.current?.currentTime ?? 0);
+          break;
+        case "o":
+        case "O":
+          setOutPoint(videoRef.current?.currentTime ?? 0);
+          break;
+        case "x":
+        case "X":
+          clearRange();
+          break;
+        case "s":
+        case "S":
+          splitAtPlayhead();
+          break;
+        case "Delete":
+        case "Backspace":
+          deleteClip();
+          break;
+        default:
+          break;
+      }
+    };
+
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [clearRange, deleteClip, seekTo, splashDone, splitAtPlayhead, stepFrame, togglePlay]);
+
+  const onSplashDone = useCallback(() => setSplashDone(true), []);
 
   const statusLabel =
     gpuState === "ready"
       ? "WebGPU ready"
       : gpuState === "init"
-        ? "Initializing GPU…"
+        ? "Starting GPU…"
         : "WebGPU unavailable";
+
+  const menus: MenuDef[] = [
+    {
+      label: "File",
+      items: [
+        { label: "New Project", shortcut: "Ctrl+N", disabled: true },
+        { label: "Open Project…", shortcut: "Ctrl+O", disabled: true },
+        { separator: true },
+        { label: "Import Media…", shortcut: "Ctrl+I", onSelect: () => fileInputRef.current?.click() },
+        { label: "Export…", shortcut: "Ctrl+E", onSelect: openExport },
+        { separator: true },
+        { label: "Project Settings", disabled: true },
+      ],
+    },
+    {
+      label: "Edit",
+      items: [
+        { label: "Undo", shortcut: "Ctrl+Z", disabled: true },
+        { label: "Redo", shortcut: "Ctrl+Shift+Z", disabled: true },
+        { separator: true },
+        { label: "Split at Playhead", shortcut: "S", onSelect: splitAtPlayhead },
+        {
+          label: "Delete Clip",
+          shortcut: "Del",
+          onSelect: deleteClip,
+          disabled: !selectedClipId,
+        },
+        { separator: true },
+        {
+          label: "Deselect",
+          shortcut: "Esc",
+          onSelect: () => setSelectedClipId(null),
+          disabled: !selectedClipId,
+        },
+      ],
+    },
+    {
+      label: "Clip",
+      items: [
+        { label: "Set In", shortcut: "I", onSelect: () => setInPoint(videoRef.current?.currentTime ?? 0) },
+        { label: "Set Out", shortcut: "O", onSelect: () => setOutPoint(videoRef.current?.currentTime ?? 0) },
+        { label: "Clear In/Out", shortcut: "X", onSelect: clearRange },
+        { separator: true },
+        {
+          label: "Add Source to Timeline",
+          onSelect: () => activeAsset && addAssetToTimeline(activeAsset),
+          disabled: !activeAsset,
+        },
+        { label: "Add Video Track", onSelect: addTrack },
+      ],
+    },
+    {
+      label: "Timeline",
+      items: [
+        { label: "Snapping", checked: snapping, onSelect: () => setSnapping(!snapping) },
+        { separator: true },
+        { label: "Zoom In", onSelect: () => setPps((value) => Math.min(240, value * 1.3)) },
+        { label: "Zoom Out", onSelect: () => setPps((value) => Math.max(2, value / 1.3)) },
+        {
+          label: "Show Timeline",
+          checked: panels.timeline,
+          onSelect: () => setPanels((p) => ({ ...p, timeline: !p.timeline })),
+        },
+      ],
+    },
+    {
+      label: "View",
+      items: [
+        {
+          label: "Media Library",
+          checked: panels.media,
+          onSelect: () => setPanels((p) => ({ ...p, media: !p.media })),
+        },
+        {
+          label: "Inspector",
+          checked: panels.inspector,
+          onSelect: () => setPanels((p) => ({ ...p, inspector: !p.inspector })),
+        },
+        { separator: true },
+        { label: "Safe Margins", checked: showSafe, onSelect: () => setShowSafe((value) => !value) },
+        { label: "Loop Playback", checked: loop, onSelect: () => setLoop((value) => !value) },
+        { separator: true },
+        { label: "Test Pattern", checked: mode === "pattern", onSelect: showPattern },
+        {
+          label: "Media Source",
+          checked: mode === "video",
+          onSelect: showVideo,
+          disabled: !hasMedia,
+        },
+        { separator: true },
+        {
+          label: "Performance Diagnostics",
+          onSelect: () => {
+            ensureInspector();
+            setInspectorTab("diagnostics");
+          },
+        },
+      ],
+    },
+    {
+      label: "Help",
+      items: [
+        { label: "Keyboard Shortcuts", shortcut: "?", onSelect: () => setDialog("shortcuts") },
+        { label: "Documentation", disabled: true },
+        { separator: true },
+        { label: "About QOVR", onSelect: () => setDialog("about") },
+      ],
+    },
+  ];
 
   return (
     <div className="app">
+      {!splashDone && <Splash onDone={onSplashDone} />}
+
       <header className="topbar">
         <div className="brand">
-          <span className="brand-mark" aria-hidden="true" />
-          <span className="brand-name">CUTLINE</span>
-          <span className="brand-sub">Spike 1 · preview pipeline</span>
+          <span className="brand-mark">
+            <LogoMark size={20} />
+          </span>
+          <span className="brand-name">QOVR</span>
         </div>
-        <div className={`pill ${gpuState === "ready" ? "ok" : gpuState === "error" ? "bad" : ""}`}>
-          <span className="dot" />
-          {statusLabel}
+
+        <MenuBar menus={menus} />
+
+        <div className="topbar-center">
+          <span className="proj-dot" aria-hidden="true" />
+          <span className="proj-name">{PROJECT_NAME}</span>
+          <span className="proj-tag">spike 1</span>
+        </div>
+
+        <div className="topbar-right">
+          <span
+            className={`pill ${gpuState === "ready" ? "ok" : gpuState === "error" ? "bad" : ""}`}
+            title={gpuError || statusLabel}
+          >
+            <span className="dot" />
+            {statusLabel}
+          </span>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => setDialog("shortcuts")}
+            title="Keyboard shortcuts"
+          >
+            <Icon name="keyboard" size={16} />
+          </button>
+          <button type="button" className="btn primary" onClick={openExport}>
+            <Icon name="export" size={15} />
+            Export
+          </button>
         </div>
       </header>
 
-      <main className="workspace">
-        <section className="stage-column">
+      <div
+        className="workbench"
+        style={{
+          gridTemplateColumns: `${panels.media ? "268px " : ""}minmax(0, 1fr)${
+            panels.inspector ? " 300px" : ""
+          }`,
+        }}
+      >
+        {panels.media && (
+          <MediaPanel
+            tab={libraryTab}
+            onTab={setLibraryTab}
+            assets={assets}
+            activeAssetId={activeAssetId}
+            onActivate={activateAsset}
+            onAddToTimeline={addAssetToTimeline}
+            onImport={() => fileInputRef.current?.click()}
+            importing={importing}
+            onOpenColor={() => {
+              ensureInspector();
+              setInspectorTab("color");
+            }}
+            effectOn={params.effect}
+          />
+        )}
+
+        <main className="stage">
+          <div className="stage-head">
+            <div className="stage-title">
+              <Icon name="film" size={14} />
+              <span className="stage-clip" title={activeAsset?.name}>
+                {activeAsset?.name ?? PROJECT_NAME}
+              </span>
+              {activeAsset && (
+                <span className="badge">
+                  {activeAsset.width} × {activeAsset.height}
+                </span>
+              )}
+              <span className={`source-mode ${mode}`}>
+                {mode === "pattern" ? "pattern" : "media"}
+              </span>
+            </div>
+            <div className="stage-actions">
+              <button
+                type="button"
+                className={`tool ${showSafe ? "active" : ""}`}
+                onClick={() => setShowSafe((value) => !value)}
+                title="Safe margins"
+              >
+                <Icon name="frame" size={15} />
+              </button>
+              <button
+                type="button"
+                className={`tool ${loop ? "active" : ""}`}
+                onClick={() => setLoop((value) => !value)}
+                title="Loop playback"
+              >
+                <Icon name="loop" size={15} />
+              </button>
+              <span className="stage-zoom">Fit</span>
+            </div>
+          </div>
+
           <div
-            className={`stage ${dragging ? "dragging" : ""}`}
+            className={`stage-body ${dragging ? "dragging" : ""} ${showSafe ? "safe" : ""}`}
             onDragOver={(event) => {
               event.preventDefault();
               setDragging(true);
@@ -323,6 +925,7 @@ function App() {
               className="source-video"
               playsInline
               muted
+              loop={loop}
               onLoadedMetadata={handleVideoMetadata}
               onLoadedData={() => rendererRef.current?.markDirty()}
               onPlay={() => setPlaying(true)}
@@ -349,230 +952,208 @@ function App() {
               </div>
             )}
 
-            {gpuState === "ready" && mode === "pattern" && (
-              <div className="stage-note">
-                Procedural test pattern · drop an MP4/MOV/WebM to test decode + upload
+            {gpuState === "ready" && mode === "video" && !hasMedia && (
+              <div className="stage-empty">
+                <div className="empty-ring">
+                  <Icon name="import" size={22} />
+                </div>
+                <strong>Drop media to begin</strong>
+                <span>MP4 · MOV · MKV · WebM — stays on this machine</span>
+                <button
+                  type="button"
+                  className="btn primary"
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  Import media
+                </button>
               </div>
             )}
 
-            {gpuState === "ready" && mode === "video" && !hasVideo && (
-              <div className="stage-overlay">
-                <span>Drop a video file here</span>
-              </div>
-            )}
+            {showSafe && <div className="safe-frame" aria-hidden="true" />}
+
+            <div className="stage-hud">
+              <span>{mode === "pattern" ? "procedural test pattern" : "GPU preview"}</span>
+              <span>{stats ? `${stats.width}×${stats.height} · ${stats.fps.toFixed(0)} fps` : "—"}</span>
+            </div>
+
+            {dragging && <div className="drop-veil">Release to import</div>}
           </div>
 
           <div className="transport">
-            <button className="btn primary" onClick={() => fileInputRef.current?.click()}>
-              Load video
-            </button>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="video/*,.mkv,.mov"
-              hidden
-              onChange={(event) => {
-                const file = event.currentTarget.files?.[0];
-                if (file) loadFile(file);
-                event.currentTarget.value = "";
-              }}
-            />
+            <div className="tc-block">
+              <span className="tc">{formatTimecode(currentTime)}</span>
+              <span className="tc-sub">
+                {formatTimecode(duration)} · {playing ? "playing" : "paused"}
+              </span>
+            </div>
 
-            <button
-              className="btn"
-              onClick={togglePlay}
-              disabled={!hasVideo || mode !== "video"}
-            >
-              {playing ? "Pause" : "Play"}
-            </button>
-
-            <div className="segmented" role="group" aria-label="Preview source">
-              <button
-                className={`seg ${mode === "pattern" ? "active" : ""}`}
-                onClick={showPattern}
-              >
-                Test pattern
+            <div className="transport-center">
+              <button type="button" className="tbtn" onClick={() => seekTo(0)} title="Start">
+                <Icon name="toStart" size={15} />
+              </button>
+              <button type="button" className="tbtn" onClick={() => stepFrame(-1)} title="Previous frame">
+                <Icon name="stepBack" size={15} />
               </button>
               <button
-                className={`seg ${mode === "video" ? "active" : ""}`}
-                onClick={showVideo}
-                disabled={!hasVideo}
+                type="button"
+                className="play-btn"
+                onClick={togglePlay}
+                disabled={!hasMedia}
+                title="Play / pause (Space)"
               >
-                Video
+                <Icon name={playing ? "pause" : "play"} size={19} />
+              </button>
+              <button type="button" className="tbtn" onClick={() => stepFrame(1)} title="Next frame">
+                <Icon name="stepForward" size={15} />
+              </button>
+              <button
+                type="button"
+                className="tbtn"
+                onClick={() => seekTo(videoRef.current?.duration ?? 0)}
+                title="End"
+              >
+                <Icon name="toEnd" size={15} />
               </button>
             </div>
 
-            <div className="timecode">
-              <span>{formatTime(currentTime)}</span>
-              <span className="muted">/ {formatTime(duration)}</span>
-            </div>
-
-            <span className="file-name" title={videoName}>
-              {videoName || "no media loaded"}
-            </span>
-          </div>
-
-          <div className="seek-row">
-            <input
-              className="seek"
-              type="range"
-              min={0}
-              max={duration || 1}
-              step={0.01}
-              value={Math.min(currentTime, duration || 0)}
-              onChange={(event) => seekTo(Number(event.currentTarget.value))}
-              disabled={!hasVideo}
-            />
-          </div>
-
-          <div className="tuning">
-            <label>
-              <span>Saturation</span>
+            <div className="transport-right">
+              <button
+                type="button"
+                className={`tbtn ${inPoint !== null ? "lit" : ""}`}
+                onClick={() => setInPoint(currentTime)}
+                title="Mark in (I)"
+              >
+                <Icon name="markerIn" size={15} />
+              </button>
+              <button
+                type="button"
+                className={`tbtn ${outPoint !== null ? "lit" : ""}`}
+                onClick={() => setOutPoint(currentTime)}
+                title="Mark out (O)"
+              >
+                <Icon name="markerOut" size={15} />
+              </button>
+              <span className="speed-chip" title="Playback rate">
+                {playbackRate.toFixed(playbackRate < 1 ? 2 : 1)}×
+              </span>
+              <button
+                type="button"
+                className={`tbtn ${muted ? "lit" : ""}`}
+                onClick={() => handleMuted(!muted)}
+                title={muted ? "Unmute" : "Mute"}
+              >
+                <Icon name={muted ? "mute" : "volume"} size={15} />
+              </button>
               <input
-                type="range"
-                min={-1}
-                max={1}
-                step={0.01}
-                value={params.saturation}
-                onChange={(event) => {
-                  const saturation = Number(event.currentTarget.value);
-                  setParams((prev) => ({ ...prev, saturation }));
-                }}
-              />
-              <code>{params.saturation.toFixed(2)}</code>
-            </label>
-            <label>
-              <span>Vignette</span>
-              <input
+                className="vol"
                 type="range"
                 min={0}
                 max={1}
                 step={0.01}
-                value={params.vignette}
-                onChange={(event) => {
-                  const vignette = Number(event.currentTarget.value);
-                  setParams((prev) => ({ ...prev, vignette }));
-                }}
+                value={volume}
+                onChange={(event) => handleVolume(Number(event.currentTarget.value))}
+                aria-label="Master volume"
               />
-              <code>{params.vignette.toFixed(2)}</code>
-            </label>
-            <label>
-              <span>Grain</span>
-              <input
-                type="range"
-                min={0}
-                max={0.15}
-                step={0.005}
-                value={params.grain}
-                onChange={(event) => {
-                  const grain = Number(event.currentTarget.value);
-                  setParams((prev) => ({ ...prev, grain }));
-                }}
-              />
-              <code>{params.grain.toFixed(3)}</code>
-            </label>
-            <label className="toggle">
-              <input
-                type="checkbox"
-                checked={params.effect}
-                onChange={(event) => {
-                  const effect = event.currentTarget.checked;
-                  setParams((prev) => ({ ...prev, effect }));
-                }}
-              />
-              <span>Effect on</span>
-            </label>
+            </div>
           </div>
-        </section>
+        </main>
 
-        <aside className="sidebar">
-          <section className="card">
-            <h2>GPU</h2>
-            <dl className="kv">
-              <dt>Adapter</dt>
-              <dd title={stats?.adapter}>{stats?.adapter ?? "—"}</dd>
-              <dt>Render target</dt>
-              <dd>{stats ? `${stats.width} × ${stats.height}` : "—"}</dd>
-              <dt>Source</dt>
-              <dd>{stats?.mode ?? mode}</dd>
-            </dl>
-          </section>
+        {panels.inspector && (
+          <Inspector
+            tab={inspectorTab}
+            onTab={setInspectorTab}
+            asset={activeAsset}
+            stats={stats}
+            capabilities={capabilities}
+            gpuState={gpuState}
+            gpuError={gpuError}
+            params={params}
+            onParams={setParams}
+            mode={mode}
+            onMode={(next) => (next === "pattern" ? showPattern() : showVideo())}
+            volume={volume}
+            onVolume={handleVolume}
+            muted={muted}
+            onMuted={handleMuted}
+            playbackRate={playbackRate}
+            onRate={handleRate}
+            seekMs={seekMs}
+            onCopyReport={() => void copyReport()}
+            copied={copied}
+          />
+        )}
+      </div>
 
-          <section className="card">
-            <h2>Live stats</h2>
-            <div className="stat-grid">
-              <div className="stat">
-                <span className="stat-value">{stats ? round(stats.fps) : "—"}</span>
-                <span className="stat-label">render fps</span>
-              </div>
-              <div className="stat">
-                <span className="stat-value">{stats ? round(stats.cpuMs, 2) : "—"}</span>
-                <span className="stat-label">cpu ms/frame</span>
-              </div>
-              <div className="stat">
-                <span className="stat-value">{stats ? round(stats.uploadMs, 2) : "—"}</span>
-                <span className="stat-label">upload ms</span>
-              </div>
-              <div className="stat">
-                <span className="stat-value">{seekMs === null ? "—" : round(seekMs, 0)}</span>
-                <span className="stat-label">seek ms</span>
-              </div>
-              <div className="stat">
-                <span className="stat-value">{stats?.rendered ?? 0}</span>
-                <span className="stat-label">frames drawn</span>
-              </div>
-              <div className="stat">
-                <span className="stat-value">
-                  {stats ? `${stats.dropped}/${stats.totalFrames}` : "—"}
-                </span>
-                <span className="stat-label">dropped / total</span>
-              </div>
-            </div>
-            <p className="hint">
-              CPU time excludes asynchronous GPU completion. Dropped/total comes from the
-              browser's playback quality counter.
-            </p>
-          </section>
+      {panels.timeline && (
+        <Timeline
+          tracks={tracks}
+          playhead={currentTime}
+          duration={timelineDuration}
+          pps={pps}
+          onPps={setPps}
+          selectedClipId={selectedClipId}
+          onSelectClip={(clipId) => setSelectedClipId(clipId)}
+          onMoveClip={moveClip}
+          onSplitClip={splitClip}
+          onSeek={seekTo}
+          playing={playing}
+          inPoint={inPoint}
+          outPoint={outPoint}
+          snapping={snapping}
+          onSnap={setSnapping}
+          onAddTrack={addTrack}
+          onDeleteClip={deleteClip}
+          canDelete={Boolean(selectedClipId)}
+          onToggleMute={(trackId) => toggleTrack(trackId, "muted")}
+          onToggleLock={(trackId) => toggleTrack(trackId, "locked")}
+        />
+      )}
 
-          <section className="card">
-            <h2>Media support</h2>
-            <dl className="kv">
-              <dt>WebCodecs</dt>
-              <dd>{capabilities ? (capabilities.videoDecoder ? "available" : "missing") : "probing…"}</dd>
-              <dt>WebGL2</dt>
-              <dd className="truncate" title={capabilities?.webgl2 ?? ""}>
-                {capabilities?.webgl2 ?? "—"}
-              </dd>
-            </dl>
-            <div className="chips">
-              {(capabilities?.codecs ?? []).map((codec) => (
-                <span
-                  key={codec.codec}
-                  className={`chip ${codec.supported ? "ok" : "no"}`}
-                  title={codec.detail ?? codec.codec}
-                >
-                  {codec.label}
-                </span>
-              ))}
-              {!capabilities && <span className="chip">probing codecs…</span>}
-            </div>
-            <p className="hint">
-              Codec support is what <code>VideoDecoder.isConfigSupported()</code> reports. The
-              editor will also generate proxies for anything the webview can't decode.
-            </p>
-          </section>
+      <footer className="statusbar">
+        <span className="status-item live">
+          <span className="live-dot" />
+          {gpuState === "ready" ? "preview live" : gpuState}
+        </span>
+        <span className="status-item">
+          {assets.length} media · {clipCount} clips
+        </span>
+        <span className="status-item">{formatDuration(timelineDuration)} timeline</span>
+        <span className="status-item">{stats ? `${stats.fps.toFixed(0)} fps` : "— fps"}</span>
+        <span className="status-spacer" />
+        <span className="status-item truncate" title={stats?.adapter ?? ""}>
+          {stats?.adapter ?? "gpu —"}
+        </span>
+        <span className="status-item">local · no telemetry</span>
+        <span className="status-item">QOVR 0.1.0</span>
+      </footer>
 
-          <section className="card">
-            <h2>Session report</h2>
-            <p className="hint">
-              Copy a JSON snapshot of the adapter, codec probes, render stats, and seek latency.
-            </p>
-            <button className="btn wide" onClick={() => void copyReport()}>
-              {copied ? "Copied to clipboard" : "Copy report"}
-            </button>
-          </section>
-        </aside>
-      </main>
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="video/*,.mkv,.mov"
+        multiple
+        hidden
+        onChange={(event) => {
+          const files = Array.from(event.currentTarget.files ?? []);
+          event.currentTarget.value = "";
+          void importFiles(files);
+        }}
+      />
+
+      {dialog === "export" && (
+        <ExportDialog
+          onClose={() => setDialog(null)}
+          projectName={PROJECT_NAME}
+          duration={timelineDuration}
+          range={{ in: inPoint, out: outPoint }}
+          sourceWidth={activeAsset?.width ?? 1920}
+          sourceHeight={activeAsset?.height ?? 1080}
+        />
+      )}
+      {dialog === "shortcuts" && <ShortcutsDialog onClose={() => setDialog(null)} />}
+      {dialog === "about" && (
+        <AboutDialog onClose={() => setDialog(null)} adapter={stats?.adapter ?? ""} />
+      )}
     </div>
   );
 }

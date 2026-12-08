@@ -1,14 +1,28 @@
-# Cutline
+# QOVR
 
 **Working title.** A local-first, plugin-native video editor for Windows.
 
-> Status: **architecture phase** — design docs only, no application code yet.
+> Status: **spike 1** — the preview pipeline runs on real hardware, and an editor shell (splash,
+> menus, media bin, inspector, timeline) is in place. Export, captions, audio mixing and the
+> plugin runtime are still ahead; see [docs/roadmap.md](docs/roadmap.md).
+
+## Run it
+
+```powershell
+cd D:\Opencode\cutline
+pnpm install
+pnpm tauri dev          # real target: WebView2
+pnpm dev                # browser-only UI at http://127.0.0.1:1420
+```
+
+Preview results on this machine (GTX 1050 Ti, 855 MB 1080p60 clip): see
+[docs/spike-1-preview.md](docs/spike-1-preview.md).
 
 ## Why this exists
 
 - CapCut is fast to use but cloud/subscription-locked, watermarked on some paths, and not extensible.
 - DaVinci Resolve is extremely capable but heavy, slow to learn, and its free tier is a funnel into paid hardware/Studio.
-- Cutline targets the gap: **fast short-form/YouTube editing, local files only, no subscription, no watermark, a transparent project format, and a real plugin API.**
+- QOVR targets the gap: **fast short-form/YouTube editing, local files only, no subscription, no watermark, a transparent project format, and a real plugin API.**
 
 "Better" here means better *for a focused workflow*, not a feature-for-feature Resolve clone. See [non-goals](#non-goals-for-v1).
 
@@ -51,7 +65,7 @@ Already present on this machine:
 
 - Node `24.21.0`, npm `11.19.0`
 - WebView2 Runtime `158.0.4370.61`
-- .NET 8 (not required by Cutline)
+- .NET 8 (not required by QOVR)
 - winget `1.30.310`
 
 Still to install (one-time, ~1–2 GB):
@@ -74,7 +88,7 @@ git --version
 ## Planned repository layout
 
 ```
-cutline/
+qovr/
   apps/desktop/            # Tauri app (Rust bin + React UI)
   crates/
     core/                  # project I/O, settings, migrations
@@ -97,4 +111,4 @@ cutline/
 - App + SDK: permissive (MIT or Apache-2.0), final choice before first public build.
 - FFmpeg: LGPL build distributed as a separate sidecar with license text and source offer. No GPL components (x264) in the default bundle.
 - Codec patents (H.264/AAC) are a distribution decision, not a coding one — default to OS/hardware encoders, offer VP9/Opus, and document the trade-off. Revisit with counsel before shipping paid binaries.
-- The name "Cutline" is a placeholder; check trademark before release.
+- The name QOVR was checked for collisions before this repo was created; re-check trademarks before a public release.

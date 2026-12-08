@@ -30,7 +30,7 @@ export class ErrorBoundary extends Component<Props, State> {
     return (
       <div className="crash">
         <div className="crash-card">
-          <h1>Cutline hit an unexpected error</h1>
+          <h1>QOVR hit an unexpected error</h1>
           <p className="crash-message">{error.message}</p>
           <pre className="crash-stack">{error.stack ?? "no stack available"}</pre>
           <div className="crash-actions">

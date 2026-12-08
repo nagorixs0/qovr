@@ -1,4 +1,4 @@
-# Cutline — Roadmap
+# QOVR — Roadmap
 
 Status: draft v0.1 · Related: [architecture](architecture.md), [decisions](decisions.md)
 
@@ -124,7 +124,7 @@ Add 20% schedule buffer before announcing a date.
 - GPU effect runtime (WGSL/naga validation, param packing, multi-pass).
 - WASM CPU effect runtime (wasmtime, quotas, worker pool).
 - Panel/command runtime (sandboxed iframe, typed RPC, storage).
-- Dev mode + hot reload; `@cutline/plugin-sdk`; example plugins; tutorial docs.
+- Dev mode + hot reload; `@qovr/plugin-sdk`; example plugins; tutorial docs.
 - Plugin crash isolation and session disable.
 
 **Exit criteria**
