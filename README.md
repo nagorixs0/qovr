@@ -1,6 +1,11 @@
 # QOVR
 
-**Working title.** A local-first, plugin-native video editor for Windows.
+[![License: MIT](https://img.shields.io/badge/license-MIT-c3f04e.svg)](LICENSE)
+[![Open Source](https://img.shields.io/badge/open%20source-yes-7ee0ff.svg)](#license)
+[![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078d4.svg)](#run-it)
+
+**Free and open source (MIT).** A local-first, plugin-native video editor for Windows — no
+subscription, no watermark, and every frame stays on your machine.
 
 > Status: **spike 2** — the preview pipeline runs on real hardware, the editor shell is in place, and
 > the timeline now plays, trims, splits and saves a real `.qovr` project (autosave + undo). Export,
