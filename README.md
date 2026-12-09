@@ -113,9 +113,13 @@ qovr/
   sidecars/                # ffmpeg.exe, whisper-cli.exe (not in git)
 ```
 
-## Licensing intent
+## License
 
-- App + SDK: permissive (MIT or Apache-2.0), final choice before first public build.
+QOVR is released under the [MIT License](LICENSE).
+
+### Licensing intent
+
+- App + SDK: MIT.
 - FFmpeg: LGPL build distributed as a separate sidecar with license text and source offer. No GPL components (x264) in the default bundle.
 - Codec patents (H.264/AAC) are a distribution decision, not a coding one — default to OS/hardware encoders, offer VP9/Opus, and document the trade-off. Revisit with counsel before shipping paid binaries.
 - The name QOVR was checked for collisions before this repo was created; re-check trademarks before a public release.
