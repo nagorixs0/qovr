@@ -9,6 +9,7 @@ import {
   type PreviewStats,
 } from "./spike/renderer";
 import { Splash } from "./ui/Splash";
+import { Home } from "./ui/Home";
 import { MenuBar, type MenuDef } from "./ui/MenuBar";
 import { MediaPanel } from "./ui/MediaPanel";
 import { Inspector } from "./ui/Inspector";
@@ -23,6 +24,7 @@ import {
   fileStem,
   hydrateProject,
   isTauri,
+  loadProjectAt,
   mediaUrlForPath,
   openProjectFile,
   parseAutosave,
@@ -35,6 +37,12 @@ import {
   writeAutosave,
   type LoadedProject,
 } from "./lib/project";
+import {
+  forgetRecentProject,
+  readRecentProjects,
+  rememberRecentProject,
+  type RecentProject,
+} from "./lib/recent";
 import type {
   InspectorTab,
   LibraryTab,
@@ -293,6 +301,8 @@ function App() {
   const [booted, setBooted] = useState(false);
 
   const [splashDone, setSplashDone] = useState(false);
+  const [screen, setScreen] = useState<"home" | "editor">("home");
+  const [recent, setRecent] = useState<RecentProject[]>([]);
   const [dialog, setDialog] = useState<"export" | "shortcuts" | "about" | null>(null);
   const [panels, setPanels] = useState({ media: true, inspector: true, timeline: true });
   const [libraryTab, setLibraryTab] = useState<LibraryTab>("media");
@@ -1330,6 +1340,9 @@ function App() {
       setProjectName(loaded.name);
       projectPathRef.current = filePath;
       setProjectPath(filePath);
+      if (filePath) {
+        setRecent(rememberRecentProject({ path: filePath, name: loaded.name }));
+      }
       setSelectedClipIds([]);
       setActiveAssetId(loaded.assets.find((asset) => asset.online)?.id ?? null);
       setInPoint(null);
@@ -1419,6 +1432,7 @@ function App() {
         setSavedSignature(
           projectSignature(name, docRef.current.assets, docRef.current.tracks, paramsRef.current),
         );
+        if (resolved) setRecent(rememberRecentProject({ path: resolved, name }));
         setNotice(`saved ${fileStem(target)}.qovr`);
       } catch (error) {
         setNotice(`Save failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -1505,6 +1519,7 @@ function App() {
         return;
       }
       if (!splashDone) return;
+      if (screen !== "editor") return;
       const mod = event.ctrlKey || event.metaKey;
       const key = event.key.toLowerCase();
 
@@ -1615,6 +1630,7 @@ function App() {
     openProject,
     redoEdit,
     saveProject,
+    screen,
     seekTo,
     splashDone,
     splitAtPlayhead,
@@ -1624,6 +1640,60 @@ function App() {
   ]);
 
   const onSplashDone = useCallback(() => setSplashDone(true), []);
+
+  useEffect(() => {
+    setRecent(readRecentProjects());
+  }, []);
+
+  const enterEditor = useCallback(() => setScreen("editor"), []);
+
+  const goHome = useCallback(() => {
+    playingRef.current = false;
+    setPlaying(false);
+    for (const video of poolRef.current.values()) video.pause();
+    activeVideoRef.current = null;
+    setScreen("home");
+  }, []);
+
+  const openNewFromHome = useCallback(() => {
+    newProject();
+    setScreen("editor");
+  }, [newProject]);
+
+  const importFromHome = useCallback(() => {
+    setScreen("editor");
+    window.setTimeout(() => void importPaths(), 60);
+  }, [importPaths]);
+
+  const openFromHome = useCallback(() => {
+    setScreen("editor");
+    window.setTimeout(() => void openProject(), 60);
+  }, [openProject]);
+
+  const openRecentProject = useCallback(
+    async (path: string) => {
+      try {
+        const picked = await loadProjectAt(path);
+        const loaded = await hydrateProject(picked.text);
+        if (!loaded) {
+          setNotice("That file is not a QOVR project");
+          setRecent(forgetRecentProject(path));
+          return;
+        }
+        setScreen("editor");
+        applyLoaded(loaded, picked.path, false);
+        setNotice(`opened ${loaded.name}`);
+      } catch (error) {
+        setNotice(`Open failed: ${error instanceof Error ? error.message : String(error)}`);
+        setRecent(forgetRecentProject(path));
+      }
+    },
+    [applyLoaded],
+  );
+
+  const forgetRecent = useCallback((path: string) => {
+    setRecent(forgetRecentProject(path));
+  }, []);
 
   const statusLabel =
     gpuState === "ready"
@@ -1777,14 +1847,30 @@ function App() {
   return (
     <div className="app">
       {!splashDone && <Splash onDone={onSplashDone} />}
+      {splashDone && screen === "home" && (
+        <Home
+          projectName={projectName}
+          clipCount={clipCount}
+          assetCount={assets.length}
+          hasProject={assets.length > 0 || clipCount > 0}
+          dirty={dirty}
+          recent={recent}
+          onNew={openNewFromHome}
+          onContinue={enterEditor}
+          onOpen={openFromHome}
+          onImport={importFromHome}
+          onOpenRecent={(path) => void openRecentProject(path)}
+          onForgetRecent={forgetRecent}
+        />
+      )}
 
       <header className="topbar">
-        <div className="brand">
+        <button type="button" className="brand" onClick={goHome} title="Back to home">
           <span className="brand-mark">
             <LogoMark size={20} />
           </span>
           <span className="brand-name">QOVR</span>
-        </div>
+        </button>
 
         <MenuBar menus={menus} />
 

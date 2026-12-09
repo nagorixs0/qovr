@@ -303,6 +303,12 @@ export async function openProjectFile(): Promise<{ path: string | null; text: st
   return { path, text };
 }
 
+/** Loads a project straight from a known path (recent-project list). */
+export async function loadProjectAt(path: string): Promise<{ path: string; text: string }> {
+  const text = await invoke<string>("load_project", { path });
+  return { path, text };
+}
+
 export interface AutosaveEnvelope {
   kind: "qovr-autosave";
   savedAt: number;

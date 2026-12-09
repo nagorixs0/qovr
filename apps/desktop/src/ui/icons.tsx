@@ -38,6 +38,7 @@ const STROKE: Record<string, string> = {
   markerOut: "M18 4v16M18 5h-9l3 3-3 3h9",
   frame: "M4 4h16v16H4zM4 9h16M9 4v5",
   folder: "M3 6.5h6l2 2h10V20H3z",
+  home: "M4 11.5L12 4l8 7.5M6.5 10v9.5h11V10M10 19.5v-6h4v6",
   chevronLeft: "M14 6l-6 6 6 6",
   chevronRight: "M10 6l6 6-6 6",
   save: "M5 4h11l3 3v13H5zM8 4v5h7V4M8 20v-6h8v6",

@@ -94,7 +94,7 @@ async function main() {
   const command = argv[0];
   const argument = argv.slice(1).join(" ");
   if (!command) {
-    console.error("usage: node scripts/cdp.mjs <targets|eval|setfile|key|click|drag|shot|metrics> [argument]");
+    console.error("usage: node scripts/cdp.mjs <targets|eval|boot|setfile|key|click|drag|shot|metrics> [argument]");
     process.exit(2);
   }
 
@@ -122,6 +122,58 @@ async function main() {
         process.exit(1);
       }
       console.log(JSON.stringify(result.result?.value ?? null, null, 2));
+      return;
+    }
+
+    if (command === "boot") {
+      // Reload with normal motion enabled and sample the splash from one
+      // session, because the emulation override dies with the connection.
+      const { writeFile } = await import("node:fs/promises");
+      await cdp.send("Emulation.setEmulatedMedia", {
+        features: [{ name: "prefers-reduced-motion", value: "no-preference" }],
+      });
+      await cdp.send("Page.reload", { ignoreCache: true });
+      const sample = async (label) => {
+        const expression = `(() => {
+          const splash = document.querySelector('.splash');
+          const win = document.querySelector('.boot-window');
+          const bar = document.querySelector('.boot-progress span');
+          const style = win ? getComputedStyle(win) : null;
+          return {
+            splash: Boolean(splash),
+            leaving: Boolean(splash && splash.classList.contains('leaving')),
+            winWidth: win ? Math.round(win.getBoundingClientRect().width) : null,
+            winOpacity: style ? Number(style.opacity) : null,
+            barWidth: bar ? Math.round(bar.getBoundingClientRect().width) : null,
+            step: document.querySelector('.boot-step')?.textContent ?? null,
+            home: Boolean(document.querySelector('.home')),
+          };
+        })()`;
+        for (let attempt = 0; attempt < 4; attempt += 1) {
+          try {
+            const result = await cdp.send("Runtime.evaluate", {
+              expression,
+              returnByValue: true,
+            });
+            return { at: label, ...(result.result?.value ?? {}) };
+          } catch (error) {
+            if (attempt === 3) throw error;
+            await new Promise((resolve) => setTimeout(resolve, 120));
+          }
+        }
+        return null;
+      };
+      const started = Date.now();
+      const samples = [];
+      for (const mark of [450, 1200, 2100, 2900, 3600]) {
+        const delay = mark - (Date.now() - started);
+        if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+        samples.push(await sample(`${mark}ms`));
+      }
+      const { data } = await cdp.send("Page.captureScreenshot", { format: "png" });
+      const out = argument || "boot.png";
+      await writeFile(out, Buffer.from(data, "base64"));
+      console.log(JSON.stringify({ samples, shot: out }, null, 2));
       return;
     }
 
