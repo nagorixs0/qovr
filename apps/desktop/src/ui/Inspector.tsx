@@ -69,6 +69,7 @@ export function Inspector({
   seekMs,
   onCopyReport,
   copied,
+  selectedCount,
 }: {
   tab: InspectorTab;
   onTab: (tab: InspectorTab) => void;
@@ -91,6 +92,7 @@ export function Inspector({
   seekMs: number | null;
   onCopyReport: () => void;
   copied: boolean;
+  selectedCount: number;
 }) {
   return (
     <aside className="panel inspector">
@@ -143,6 +145,19 @@ export function Inspector({
                 <p className="empty-note">No clip selected. Import media to inspect it.</p>
               )}
             </div>
+
+            {selectedCount > 1 && (
+              <div className="panel-section">
+                <div className="section-head">
+                  <span>Selection</span>
+                  <span className="badge">{selectedCount} clips</span>
+                </div>
+                <p className="empty-note">
+                  Move, delete and ripple delete act on every selected clip. This panel shows the
+                  last-clicked clip.
+                </p>
+              </div>
+            )}
 
             {clip && (
               <div className="panel-section">

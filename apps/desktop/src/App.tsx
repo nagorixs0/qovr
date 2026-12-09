@@ -17,6 +17,7 @@ import { AboutDialog, ExportDialog, ShortcutsDialog } from "./ui/Dialogs";
 import { Icon, LogoMark } from "./ui/icons";
 import { formatClock, formatDuration, formatTimecode } from "./lib/format";
 import { useHistory } from "./lib/history";
+import { extractAudioPeaks, extractThumbnails, revokeThumbs, type Thumb } from "./lib/media";
 import {
   clearAutosave,
   fileStem,
@@ -50,6 +51,7 @@ const DEFAULT_PARAMS: PreviewParams = {
 };
 
 const FRAME = 1 / 60;
+const MIN_CLIP = 0.05;
 const DEFAULT_PROJECT_NAME = "Untitled Project";
 /** Sentinel signature: the document differs from any saved file. */
 const UNSAVED_SIGNATURE = "\u0000unsaved";
@@ -272,7 +274,7 @@ function App() {
   const paramsRef = useRef(params);
 
   const [activeAssetId, setActiveAssetId] = useState<string | null>(null);
-  const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
+  const [selectedClipIds, setSelectedClipIds] = useState<string[]>([]);
   const [importing, setImporting] = useState(false);
 
   const [playing, setPlaying] = useState(false);
@@ -297,6 +299,14 @@ function App() {
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("video");
   const [pps, setPps] = useState(14);
   const [snapping, setSnapping] = useState(true);
+  const [follow, setFollow] = useState(true);
+  const [thumbsByAsset, setThumbsByAsset] = useState<Record<string, Thumb[]>>({});
+  const [peaksByAsset, setPeaksByAsset] = useState<Record<string, number[]>>({});
+  const thumbsRef = useRef<Record<string, Thumb[]>>({});
+  const peaksRef = useRef<Record<string, number[]>>({});
+  const thumbsPendingRef = useRef<Set<string>>(new Set());
+  const peaksPendingRef = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
   const [inPoint, setInPoint] = useState<number | null>(null);
   const [outPoint, setOutPoint] = useState<number | null>(null);
   const [showSafe, setShowSafe] = useState(false);
@@ -311,6 +321,7 @@ function App() {
     [tracks],
   );
 
+  const selectedClipId = selectedClipIds[selectedClipIds.length - 1] ?? null;
   const selectedClip = useMemo(
     () => (selectedClipId ? (findClip(tracks, selectedClipId)?.clip ?? null) : null),
     [selectedClipId, tracks],
@@ -624,8 +635,11 @@ function App() {
   }, [assets, syncPreview, tracks]);
 
   useEffect(() => {
-    if (selectedClipId && !findClip(tracks, selectedClipId)) setSelectedClipId(null);
-  }, [selectedClipId, tracks]);
+    setSelectedClipIds((current) => {
+      const valid = current.filter((id) => Boolean(findClip(tracks, id)));
+      return valid.length === current.length ? current : valid;
+    });
+  }, [tracks]);
 
   useEffect(() => {
     mutedRef.current = muted;
@@ -636,6 +650,74 @@ function App() {
     rateRef.current = playbackRate;
     for (const video of poolRef.current.values()) video.playbackRate = playbackRate;
   }, [playbackRate]);
+
+  // Timeline media analysis is runtime-only: real poster frames and decoded
+  // waveform peaks (for sources small enough to decode). Nothing here is
+  // persisted into the .qovr file.
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      for (const thumbs of Object.values(thumbsRef.current)) revokeThumbs(thumbs);
+      thumbsRef.current = {};
+      peaksRef.current = {};
+      thumbsPendingRef.current.clear();
+      peaksPendingRef.current.clear();
+    };
+  }, []);
+
+  useEffect(() => {
+    const activeIds = new Set(assets.map((asset) => asset.id));
+    for (const [id, thumbs] of Object.entries(thumbsRef.current)) {
+      if (activeIds.has(id)) continue;
+      revokeThumbs(thumbs);
+      delete thumbsRef.current[id];
+      setThumbsByAsset((current) => {
+        if (!(id in current)) return current;
+        const next = { ...current };
+        delete next[id];
+        return next;
+      });
+    }
+    for (const id of Object.keys(peaksRef.current)) {
+      if (activeIds.has(id)) continue;
+      delete peaksRef.current[id];
+      setPeaksByAsset((current) => {
+        if (!(id in current)) return current;
+        const next = { ...current };
+        delete next[id];
+        return next;
+      });
+    }
+
+    for (const asset of assets) {
+      if (!asset.online) continue;
+
+      if (!(asset.id in thumbsRef.current) && !thumbsPendingRef.current.has(asset.id)) {
+        thumbsPendingRef.current.add(asset.id);
+        void extractThumbnails(asset, { count: 10, width: 160 }).then((thumbs) => {
+          thumbsPendingRef.current.delete(asset.id);
+          if (!mountedRef.current) {
+            revokeThumbs(thumbs);
+            return;
+          }
+          if (thumbs.length === 0) return;
+          thumbsRef.current[asset.id] = thumbs;
+          setThumbsByAsset((current) => ({ ...current, [asset.id]: thumbs }));
+        });
+      }
+
+      if (!(asset.id in peaksRef.current) && !peaksPendingRef.current.has(asset.id)) {
+        peaksPendingRef.current.add(asset.id);
+        void extractAudioPeaks(asset).then((peaks) => {
+          peaksPendingRef.current.delete(asset.id);
+          if (!mountedRef.current) return;
+          peaksRef.current[asset.id] = peaks;
+          setPeaksByAsset((current) => ({ ...current, [asset.id]: peaks }));
+        });
+      }
+    }
+  }, [assets]);
 
   // Master clock. The active `<video>` is slaved to this clock, not the reverse,
   // so gaps and cuts advance at wall speed while a stalled decoder is corrected.
@@ -778,7 +860,7 @@ function App() {
         const firstClip = nextTracks
           .flatMap((track) => track.clips)
           .find((clip) => clip.assetId === created[0].id && clip.kind === "video");
-        setSelectedClipId(firstClip?.id ?? null);
+        setSelectedClipIds(firstClip ? [firstClip.id] : []);
         playheadRef.current = 0;
         setCurrentTime(0);
         modeRef.current = "video";
@@ -884,7 +966,7 @@ function App() {
       for (const track of docRef.current.tracks) {
         const clip = track.clips.find((candidate) => candidate.assetId === asset.id);
         if (!clip) continue;
-        setSelectedClipId(clip.id);
+        setSelectedClipIds([clip.id]);
         playheadRef.current = clip.start;
         setCurrentTime(clip.start);
         modeRef.current = "video";
@@ -908,26 +990,83 @@ function App() {
     [importFiles],
   );
 
+  const selectClip = useCallback(
+    (
+      clipId: string | null,
+      _trackId: string | null,
+      modifiers?: { toggle?: boolean; range?: boolean },
+    ) => {
+      if (!clipId) {
+        setSelectedClipIds([]);
+        return;
+      }
+      setSelectedClipIds((current) => {
+        if (modifiers?.toggle) {
+          if (current.includes(clipId)) return current.filter((id) => id !== clipId);
+          return [...current, clipId];
+        }
+        if (modifiers?.range) {
+          const anchorId = current[current.length - 1];
+          const anchor = anchorId ? findClip(docRef.current.tracks, anchorId) : null;
+          const clicked = findClip(docRef.current.tracks, clipId);
+          if (anchor && clicked && anchor.track.id === clicked.track.id) {
+            const track = clicked.track;
+            const from = track.clips.findIndex((clip) => clip.id === anchor.clip.id);
+            const to = track.clips.findIndex((clip) => clip.id === clipId);
+            if (from >= 0 && to >= 0) {
+              const lo = Math.min(from, to);
+              const hi = Math.max(from, to);
+              const range = track.clips.slice(lo, hi + 1).map((clip) => clip.id);
+              const merged = Array.from(new Set([...current, ...range]));
+              return [...merged.filter((id) => id !== clipId), clipId];
+            }
+          }
+          return current.includes(clipId)
+            ? [...current.filter((id) => id !== clipId), clipId]
+            : [...current, clipId];
+        }
+        return [clipId];
+      });
+    },
+    [],
+  );
+
   const moveClip = useCallback(
-    (clipId: string, start: number) => {
+    (clipId: string, start: number, groupIds: string[] = []) => {
       setDoc((current) => {
         const target = findClip(current.tracks, clipId);
         if (!target) return current;
         const nextStart = Math.max(0, start);
         const delta = nextStart - target.clip.start;
         if (Math.abs(delta) < 0.0001) return current;
+
+        // Expand the dragged group to include linked audio/video twins, then
+        // clamp the whole group so nothing crosses zero.
+        const movingIds = new Set<string>();
+        const roots = groupIds.length > 0 ? groupIds : [clipId];
+        for (const id of roots) {
+          const found = findClip(current.tracks, id);
+          if (!found) continue;
+          for (const twin of linkedTwinIds(current.tracks, found.clip)) movingIds.add(twin);
+        }
+        if (movingIds.size === 0) return current;
+
+        let minStart = Number.POSITIVE_INFINITY;
+        for (const track of current.tracks) {
+          for (const clip of track.clips) {
+            if (movingIds.has(clip.id)) minStart = Math.min(minStart, clip.start);
+          }
+        }
+        const applied = Number.isFinite(minStart) ? Math.max(delta, -minStart) : delta;
+        if (Math.abs(applied) < 0.0001) return current;
+
         return {
           ...current,
           tracks: current.tracks.map((track) => ({
             ...track,
-            clips: track.clips.map((clip) => {
-              const own = clip.id === clipId;
-              const twin =
-                clip.assetId === target.clip.assetId &&
-                Math.abs(clip.start - target.clip.start) < 0.01;
-              if (!own && !twin) return clip;
-              return { ...clip, start: Math.max(0, clip.start + delta) };
-            }),
+            clips: track.clips.map((clip) =>
+              movingIds.has(clip.id) ? { ...clip, start: Math.max(0, clip.start + applied) } : clip,
+            ),
           })),
         };
       }, `move:${clipId}`);
@@ -1009,44 +1148,89 @@ function App() {
 
   const deleteClip = useCallback(
     (ripple: boolean) => {
-      const clipId = selectedClipId;
-      if (!clipId) return;
+      const roots = selectedClipIds.length > 0 ? selectedClipIds : selectedClipId ? [selectedClipId] : [];
+      if (roots.length === 0) return;
       setDoc((current) => {
-        const target = findClip(current.tracks, clipId);
-        if (!target) return current;
-        const ids = linkedTwinIds(current.tracks, target.clip);
-        const spanStart = target.clip.start;
-        const spanEnd = spanStart + target.clip.duration;
+        const removeIds = new Set<string>();
+        for (const id of roots) {
+          const found = findClip(current.tracks, id);
+          if (!found) continue;
+          for (const twin of linkedTwinIds(current.tracks, found.clip)) removeIds.add(twin);
+        }
+        if (removeIds.size === 0) return current;
+
         return {
           ...current,
-          tracks: current.tracks.map((track) => ({
-            ...track,
-            clips: track.clips
-              .filter((clip) => !ids.has(clip.id))
-              .map((clip) =>
-                ripple && clip.start >= spanEnd - 1e-6
-                  ? { ...clip, start: Math.max(0, clip.start - target.clip.duration) }
-                  : clip,
-              ),
-          })),
+          tracks: current.tracks.map((track) => {
+            if (!track.clips.some((clip) => removeIds.has(clip.id))) return track;
+            const removed = track.clips
+              .filter((clip) => removeIds.has(clip.id))
+              .map((clip) => ({ start: clip.start, end: clip.start + clip.duration }))
+              .sort((a, b) => a.start - b.start);
+            const kept = track.clips.filter((clip) => !removeIds.has(clip.id));
+            if (!ripple) return { ...track, clips: kept };
+            return {
+              ...track,
+              clips: kept.map((clip) => {
+                let shift = 0;
+                for (const span of removed) {
+                  if (span.end <= clip.start + 1e-6) shift += span.end - span.start;
+                }
+                return shift > 0 ? { ...clip, start: Math.max(0, clip.start - shift) } : clip;
+              }),
+            };
+          }),
         };
-      }, `delete:${clipId}:${ripple ? "ripple" : "blade"}`);
-      setSelectedClipId(null);
+      }, `delete:${roots.join(",")}:${ripple ? "ripple" : "blade"}`);
+      setSelectedClipIds([]);
     },
-    [selectedClipId, setDoc],
+    [selectedClipId, selectedClipIds, setDoc],
   );
 
   const splitAtPlayhead = useCallback(() => {
     const time = playheadRef.current;
-    const chosen =
-      (selectedClipId ? findClip(docRef.current.tracks, selectedClipId) : null) ??
-      docRef.current.tracks
-        .flatMap((track) =>
-          track.clips.map((clip) => ({ clip, track })),
-        )
-        .find(({ clip }) => time > clip.start + 0.02 && time < clip.start + clip.duration - 0.02);
-    if (chosen) splitClip(chosen.clip.id);
-  }, [selectedClipId, splitClip]);
+    const current = docRef.current;
+    const roots =
+      selectedClipIds.length > 0
+        ? selectedClipIds
+        : current.tracks
+            .flatMap((track) => track.clips)
+            .filter((clip) => time > clip.start + 0.02 && time < clip.start + clip.duration - 0.02)
+            .map((clip) => clip.id);
+    if (roots.length === 0) return;
+    setDoc((doc) => {
+      const targets = new Set<string>();
+      for (const id of roots) {
+        const found = findClip(doc.tracks, id);
+        if (!found) continue;
+        const clip = found.clip;
+        if (!(time > clip.start + 0.02 && time < clip.start + clip.duration - 0.02)) continue;
+        for (const twin of linkedTwinIds(doc.tracks, clip)) targets.add(twin);
+      }
+      if (targets.size === 0) return doc;
+      return {
+        ...doc,
+        tracks: doc.tracks.map((track) => {
+          const next: TimelineClip[] = [];
+          for (const entry of track.clips) {
+            if (!targets.has(entry.id)) {
+              next.push(entry);
+              continue;
+            }
+            next.push({ ...entry, duration: Math.max(MIN_CLIP, time - entry.start) });
+            next.push({
+              ...entry,
+              id: uid("clip"),
+              start: time,
+              duration: Math.max(MIN_CLIP, entry.start + entry.duration - time),
+              inPoint: entry.inPoint + (time - entry.start),
+            });
+          }
+          return { ...track, clips: next };
+        }),
+      };
+    }, `split:${time.toFixed(3)}`);
+  }, [selectedClipIds, setDoc]);
 
   const addTrack = useCallback(() => {
     setDoc((current) => {
@@ -1146,7 +1330,7 @@ function App() {
       setProjectName(loaded.name);
       projectPathRef.current = filePath;
       setProjectPath(filePath);
-      setSelectedClipId(null);
+      setSelectedClipIds([]);
       setActiveAssetId(loaded.assets.find((asset) => asset.online)?.id ?? null);
       setInPoint(null);
       setOutPoint(null);
@@ -1274,7 +1458,7 @@ function App() {
     setProjectName(DEFAULT_PROJECT_NAME);
     projectPathRef.current = null;
     setProjectPath(null);
-    setSelectedClipId(null);
+    setSelectedClipIds([]);
     setActiveAssetId(null);
     setInPoint(null);
     setOutPoint(null);
@@ -1362,7 +1546,7 @@ function App() {
       }
       if (event.key === "Escape") {
         setDialog(null);
-        setSelectedClipId(null);
+        setSelectedClipIds([]);
         return;
       }
       if (event.key === "?") {
@@ -1499,20 +1683,20 @@ function App() {
           label: "Delete Clip",
           shortcut: "Del",
           onSelect: () => deleteClip(false),
-          disabled: !selectedClipId,
+          disabled: selectedClipIds.length === 0,
         },
         {
           label: "Ripple Delete",
           shortcut: "Shift+Del",
           onSelect: () => deleteClip(true),
-          disabled: !selectedClipId,
+          disabled: selectedClipIds.length === 0,
         },
         { separator: true },
         {
           label: "Deselect",
           shortcut: "Esc",
-          onSelect: () => setSelectedClipId(null),
-          disabled: !selectedClipId,
+          onSelect: () => setSelectedClipIds([]),
+          disabled: selectedClipIds.length === 0,
         },
       ],
     },
@@ -1867,6 +2051,7 @@ function App() {
             seekMs={seekMs}
             onCopyReport={() => void copyReport()}
             copied={copied}
+            selectedCount={selectedClipIds.length}
           />
         )}
       </div>
@@ -1879,8 +2064,8 @@ function App() {
           duration={timelineDuration}
           pps={pps}
           onPps={setPps}
-          selectedClipId={selectedClipId}
-          onSelectClip={(clipId) => setSelectedClipId(clipId)}
+          selectedClipIds={selectedClipIds}
+          onSelectClip={selectClip}
           onMoveClip={moveClip}
           onTrimClip={trimClip}
           onSplitClip={splitClip}
@@ -1890,9 +2075,13 @@ function App() {
           outPoint={outPoint}
           snapping={snapping}
           onSnap={setSnapping}
+          follow={follow}
+          onFollow={setFollow}
+          thumbsByAsset={thumbsByAsset}
+          peaksByAsset={peaksByAsset}
           onAddTrack={addTrack}
           onDeleteClip={() => deleteClip(false)}
-          canDelete={Boolean(selectedClipId)}
+          canDelete={selectedClipIds.length > 0}
           onToggleMute={(trackId) => toggleTrack(trackId, "muted")}
           onToggleLock={(trackId) => toggleTrack(trackId, "locked")}
         />
