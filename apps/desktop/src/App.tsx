@@ -2213,8 +2213,8 @@ function App() {
           projectName={projectName}
           duration={contentEnd}
           range={{ in: inPoint, out: outPoint }}
-          sourceWidth={activeAsset?.width ?? 1920}
-          sourceHeight={activeAsset?.height ?? 1080}
+          tracks={tracks}
+          assets={assets}
         />
       )}
       {dialog === "shortcuts" && <ShortcutsDialog onClose={() => setDialog(null)} />}

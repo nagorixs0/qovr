@@ -17,6 +17,14 @@ Status: draft v0.1 · Related: [architecture](architecture.md), [decisions](deci
 
 Every phase after that deepens a slice of that path rather than adding disconnected features. Plugins and captions come after the core edit/export loop is trustworthy, because both depend on the render-graph contract being stable.
 
+## Progress
+
+- **P0 spike 1 (preview): done** — WebGPU preview at 1080p60 on the GTX 1050 Ti ([spike-1-preview](spike-1-preview.md)).
+- **P0 spike 2 (export): done, re-scoped** — NVENC is blocked on this driver (needs NVENC API 13.1 / driver 610+; found 13.0), so the MVP ships the LGPL **OpenH264** software encoder via the FFmpeg sidecar (~5× realtime at 1080p30 here). Hardware encode stays an optimization, not a dependency.
+- **P1 shell + editing: done** — import, V1/V2 + A1 timeline, trim/split/ripple delete, group move, thumbnails, waveforms, save/open/autosave/undo.
+- **P1 export: MVP done** — real MP4 output with topmost-track compositing, audio mix, in/out range, presets (1080p60/1080p30/720p60/720p30/vertical), progress + ETA, cancel, overwrite-safe rename. Titles, fades and transform/keyframe parity are still open.
+- **Next:** transitions and richer audio (P2), then captions/silence (P3).
+
 ## Phase overview
 
 | Phase | Goal | Part-time | Full-time |

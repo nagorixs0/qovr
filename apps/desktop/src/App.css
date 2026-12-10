@@ -2110,6 +2110,42 @@ input[type="range"]:disabled::-webkit-slider-thumb {
   background: var(--accent);
 }
 
+.field-static {
+  color: var(--text);
+  font-size: 10.8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.export-note,
+.export-error,
+.export-ok {
+  margin: 2px 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  font-size: 11px;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.export-note {
+  color: #f0cf72;
+  border-color: rgba(240, 207, 114, 0.28);
+  background: rgba(240, 207, 114, 0.08);
+}
+
+.export-error {
+  color: var(--danger);
+  border-color: rgba(255, 107, 107, 0.3);
+  background: rgba(255, 107, 107, 0.08);
+}
+
+.export-ok {
+  color: var(--accent);
+  border-color: rgba(195, 240, 78, 0.3);
+  background: var(--accent-soft);
+}
+
 .shortcut-list {
   list-style: none;
   margin: 0;

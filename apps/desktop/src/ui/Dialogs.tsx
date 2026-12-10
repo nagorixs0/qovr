@@ -1,22 +1,30 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { formatDuration } from "../lib/format";
-import { Icon, LogoMark } from "./icons";
+import { isTauri } from "../lib/project";
+import {
+  buildExportPlan,
+  cancelExport,
+  EXPORT_PRESETS,
+  onExportProgress,
+  pickExportPath,
+  probeFfmpeg,
+  startExport,
+  type ExportProgress,
+  type FfmpegInfo,
+} from "../lib/export";
+import type { MediaAsset, Track } from "../types";
+import { Icon } from "./icons";
 
-function Modal({
-  title,
-  subtitle,
-  onClose,
-  children,
-  footer,
-  width = 560,
-}: {
+type DialogProps = {
   title: string;
   subtitle?: string;
-  onClose: () => void;
-  children: ReactNode;
-  footer: ReactNode;
   width?: number;
-}) {
+  onClose: () => void;
+  children: React.ReactNode;
+  footer?: React.ReactNode;
+};
+
+function Modal({ title, subtitle, width = 560, onClose, children, footer }: DialogProps) {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();
@@ -29,23 +37,23 @@ function Modal({
     <div className="modal-backdrop" onMouseDown={onClose} role="presentation">
       <div
         className="modal"
-        style={{ width }}
+        style={{ width: `min(${width}px, calc(100vw - 48px))` }}
+        onMouseDown={(event) => event.stopPropagation()}
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        onMouseDown={(event) => event.stopPropagation()}
       >
-        <header className="modal-head">
+        <div className="modal-head">
           <div>
             <h2>{title}</h2>
             {subtitle && <p>{subtitle}</p>}
           </div>
           <button type="button" className="icon-btn" onClick={onClose} title="Close">
-            <Icon name="close" size={16} />
+            <Icon name="close" size={15} />
           </button>
-        </header>
+        </div>
         <div className="modal-body">{children}</div>
-        <footer className="modal-foot">{footer}</footer>
+        {footer && <div className="modal-foot">{footer}</div>}
       </div>
     </div>
   );
@@ -56,49 +64,163 @@ export function ExportDialog({
   projectName,
   duration,
   range,
-  sourceWidth,
-  sourceHeight,
+  tracks,
+  assets,
 }: {
   onClose: () => void;
   projectName: string;
   duration: number;
   range: { in: number | null; out: number | null };
-  sourceWidth: number;
-  sourceHeight: number;
+  tracks: Track[];
+  assets: MediaAsset[];
 }) {
-  const [resolution, setResolution] = useState("source");
-  const [fps, setFps] = useState("60");
-  const [quality, setQuality] = useState(70);
+  const [presetId, setPresetId] = useState("1080p60");
+  const [running, setRunning] = useState(false);
+  const [progress, setProgress] = useState<ExportProgress | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [ffmpeg, setFfmpeg] = useState<FfmpegInfo | null>(null);
+  const [lastOutput, setLastOutput] = useState<string | null>(null);
+  const [cancelling, setCancelling] = useState(false);
 
+  const preset = EXPORT_PRESETS.find((p) => p.id === presetId) ?? EXPORT_PRESETS[0];
   const start = range.in ?? 0;
   const end = range.out ?? duration;
   const span = Math.max(0, end - start);
-  const bitrate = 6 + (quality / 100) * 22;
-  const estimate = (bitrate * span) / 8;
-  const dims =
-    resolution === "source"
-      ? `${sourceWidth || 1920} × ${sourceHeight || 1080}`
-      : resolution === "1080"
-        ? "1920 × 1080"
-        : "1280 × 720";
+
+  const assetsById = useMemo(() => new Map(assets.map((a) => [a.id, a])), [assets]);
+
+  const planPreview = useMemo(
+    () => buildExportPlan(tracks, assetsById, start, end),
+    [assetsById, end, start, tracks],
+  );
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    let alive = true;
+    probeFfmpeg()
+      .then((info) => {
+        if (alive) setFfmpeg(info);
+      })
+      .catch((err) => {
+        if (alive) setError(err instanceof Error ? err.message : String(err));
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    let unlisten: (() => void) | null = null;
+    onExportProgress((p) => {
+      setProgress(p);
+      if (p.phase === "done") {
+        setRunning(false);
+        setCancelling(false);
+        setLastOutput(p.message.replace(/^Exported to\s+/i, ""));
+      } else if (p.phase === "error" || p.phase === "cancelled") {
+        setRunning(false);
+        setCancelling(false);
+        if (p.phase === "error") setError(p.message);
+      }
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
+
+  const canExport = isTauri() && !running && span > 0.01 && planPreview.ready;
+
+  const startExportNow = async () => {
+    setError(null);
+    setLastOutput(null);
+    if (!isTauri()) {
+      setError("Export is available in the desktop app (Tauri build).");
+      return;
+    }
+    const built = buildExportPlan(tracks, assetsById, start, end);
+    if (built.error) {
+      setError(built.error);
+      return;
+    }
+    const out = await pickExportPath(projectName);
+    if (!out) return;
+    setRunning(true);
+    setCancelling(false);
+    setProgress({ jobId: "", phase: "starting", progress: 0, outTimeSec: 0, fps: 0, speed: "", message: "Starting…" });
+    try {
+      const written = await startExport({
+        outputPath: out,
+        width: preset.width,
+        height: preset.height,
+        fps: preset.fps,
+        segments: built.segments,
+        audio: built.audio,
+      });
+      if (written) setLastOutput(written);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!/cancel/i.test(msg)) setError(msg);
+    } finally {
+      setRunning(false);
+      setCancelling(false);
+    }
+  };
+
+  const pct = Math.round(Math.max(0, Math.min(1, progress?.progress ?? 0)) * 100);
+  const status = progress?.message ?? (isTauri() ? "Ready to export." : "Export runs in the desktop app.");
+  const dims = `${preset.width} × ${preset.height}`;
+  const speedValue = Number.parseFloat((progress?.speed ?? "").replace(/[^\d.]/g, ""));
+  const eta =
+    running && Number.isFinite(speedValue) && speedValue > 0.01
+      ? Math.max(0, span - (progress?.outTimeSec ?? 0)) / speedValue
+      : null;
+  const blackOnly = planPreview.segments.length > 0 && planPreview.segments.every((s) => s.path === null);
+  const outputName = lastOutput ? lastOutput.split(/[\\/]/).pop() ?? lastOutput : null;
 
   return (
     <Modal
       title="Export"
-      subtitle="Render the timeline to a file"
-      onClose={onClose}
-      width={620}
+      subtitle="Render the timeline to an MP4 file"
+      onClose={() => {
+        if (running) return;
+        onClose();
+      }}
+      width={660}
       footer={
         <>
-          <span className="foot-note">
-            <Icon name="info" size={13} /> Encoder pipeline lands in spike 3
+          <span className="foot-note" title={ffmpeg?.path}>
+            <Icon name="info" size={13} />
+            {ffmpeg ? `FFmpeg: ${ffmpeg.version.slice(0, 64)}` : "FFmpeg sidecar (local)"}
           </span>
           <div className="foot-actions">
-            <button type="button" className="btn" onClick={onClose}>
-              Cancel
-            </button>
-            <button type="button" className="btn primary" disabled title="Not wired yet">
-              Start export
+            {running ? (
+              <button
+                type="button"
+                className="btn"
+                disabled={cancelling}
+                onClick={() => {
+                  setCancelling(true);
+                  void cancelExport();
+                }}
+              >
+                {cancelling ? "Cancelling…" : "Cancel export"}
+              </button>
+            ) : (
+              <button type="button" className="btn" onClick={onClose}>
+                Close
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn primary"
+              disabled={!canExport}
+              onClick={() => void startExportNow()}
+              title={planPreview.error ?? undefined}
+            >
+              {running ? "Exporting…" : "Start export"}
             </button>
           </div>
         </>
@@ -108,43 +230,42 @@ export function ExportDialog({
         <div className="export-fields">
           <div className="field-row">
             <label htmlFor="exp-format">Format</label>
-            <select id="exp-format" defaultValue="mp4">
-              <option value="mp4">MP4 · H.264</option>
-              <option value="mov" disabled>
-                MOV · ProRes (later)
-              </option>
-              <option value="webm" disabled>
-                WebM · VP9 (later)
-              </option>
+            <select id="exp-format" defaultValue="mp4" disabled={running}>
+              <option value="mp4">MP4 · H.264 (OpenH264) + AAC</option>
             </select>
           </div>
           <div className="field-row">
-            <label htmlFor="exp-res">Resolution</label>
-            <select id="exp-res" value={resolution} onChange={(event) => setResolution(event.currentTarget.value)}>
-              <option value="source">Match source</option>
-              <option value="1080">1080p</option>
-              <option value="720">720p</option>
+            <label htmlFor="exp-preset">Preset</label>
+            <select id="exp-preset" value={presetId} onChange={(e) => setPresetId(e.currentTarget.value)} disabled={running}>
+              {EXPORT_PRESETS.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.label}
+                </option>
+              ))}
             </select>
           </div>
           <div className="field-row">
-            <label htmlFor="exp-fps">Frame rate</label>
-            <select id="exp-fps" value={fps} onChange={(event) => setFps(event.currentTarget.value)}>
-              <option value="60">60 fps</option>
-              <option value="30">30 fps</option>
-              <option value="24">24 fps</option>
-            </select>
+            <label>Range</label>
+            <div className="field-static">{formatDuration(span)} {range.in != null || range.out != null ? "(in/out)" : "(full timeline)"}</div>
           </div>
           <div className="field-row">
-            <label htmlFor="exp-quality">Quality</label>
-            <input
-              id="exp-quality"
-              type="range"
-              min={0}
-              max={100}
-              value={quality}
-              onChange={(event) => setQuality(Number(event.currentTarget.value))}
-            />
+            <label>Video cuts</label>
+            <div className="field-static">{planPreview.segments.length} segment{planPreview.segments.length === 1 ? "" : "s"}</div>
           </div>
+          <div className="field-row">
+            <label>Audio clips</label>
+            <div className="field-static">{planPreview.audio.length} mixed</div>
+          </div>
+          {blackOnly && !planPreview.error && (
+            <p className="export-note">No visible clips in this range — the export will be black.</p>
+          )}
+          {planPreview.error && <p className="export-error">{planPreview.error}</p>}
+          {error && <p className="export-error">{error}</p>}
+          {lastOutput && !error && (
+            <p className="export-ok" title={lastOutput}>
+              Exported <strong>{outputName}</strong>
+            </p>
+          )}
         </div>
 
         <aside className="export-summary">
@@ -155,17 +276,30 @@ export function ExportDialog({
             <dt>Output</dt>
             <dd>{dims}</dd>
             <dt>Rate</dt>
-            <dd>{fps} fps</dd>
-            <dt>Est. size</dt>
-            <dd>{estimate > 0 ? `~${Math.round(estimate)} MB` : "—"}</dd>
+            <dd>{preset.fps} fps</dd>
+            <dt>Status</dt>
+            <dd>
+              {running
+                ? `${pct}%`
+                : progress?.phase === "done"
+                  ? "Done"
+                  : progress?.phase === "cancelled"
+                    ? "Cancelled"
+                    : progress?.phase === "error"
+                      ? "Failed"
+                      : "Idle"}
+            </dd>
+            {eta !== null && (
+              <>
+                <dt>ETA</dt>
+                <dd>~{formatDuration(eta)}</dd>
+              </>
+            )}
           </dl>
           <div className="export-bar">
-            <span style={{ width: "0%" }} />
+            <span style={{ width: `${pct}%` }} />
           </div>
-          <p className="empty-note">
-            Export will stream frames from the Rust render graph to the bundled FFmpeg sidecar.
-            Preview and export share the same shader chain, so what you grade is what you get.
-          </p>
+          <p className="empty-note">{status}</p>
         </aside>
       </div>
     </Modal>
@@ -174,42 +308,48 @@ export function ExportDialog({
 
 const SHORTCUTS: Array<[string, string]> = [
   ["Space", "Play / pause"],
+  ["J / K / L", "Reverse / pause / forward"],
   ["← / →", "Step one frame"],
   ["Shift + ← / →", "Jump one second"],
   ["Home / End", "Start / end of clip"],
   ["I / O", "Set in / out point"],
   ["X", "Clear in and out"],
-  ["S", "Split clip at playhead"],
-  ["Delete", "Delete selected clip"],
-  ["B", "Blade tool"],
+  ["S / Ctrl+B", "Split clip at playhead"],
+  ["Delete / Backspace", "Delete selected clip (ripple)"],
+  ["Ctrl + Z", "Undo"],
+  ["Ctrl + Shift + Z", "Redo"],
+  ["Ctrl + Mouse Wheel", "Zoom timeline at cursor"],
+  ["Ctrl + I", "Import media"],
+  ["Ctrl + O", "Open project"],
+  ["Ctrl + S", "Save project"],
+  ["Ctrl + Shift + S", "Save project as"],
   ["Ctrl + E", "Open export"],
-  ["?", "Shortcuts"],
-  ["Esc", "Close dialog / deselect"],
+  ["1 / 2 / 3", "Switch output / video / color tab"],
+  ["?", "Show this list"],
 ];
 
 export function ShortcutsDialog({ onClose }: { onClose: () => void }) {
   return (
     <Modal
-      title="Keyboard"
-      subtitle="Everything that is wired in this build"
+      title="Keyboard shortcuts"
+      subtitle="The editing basics, mapped like an NLE"
       onClose={onClose}
-      width={520}
       footer={
-        <div className="foot-actions end">
+        <div className="foot-actions" style={{ marginLeft: "auto" }}>
           <button type="button" className="btn primary" onClick={onClose}>
-            Done
+            Got it
           </button>
         </div>
       }
     >
-      <ul className="shortcut-list">
+      <div className="shortcut-list">
         {SHORTCUTS.map(([keys, action]) => (
-          <li key={keys}>
+          <div key={action} className="shortcut-row">
             <span>{action}</span>
             <kbd>{keys}</kbd>
-          </li>
+          </div>
         ))}
-      </ul>
+      </div>
     </Modal>
   );
 }
@@ -219,9 +359,9 @@ export function AboutDialog({ onClose, adapter }: { onClose: () => void; adapter
     <Modal
       title="About QOVR"
       onClose={onClose}
-      width={480}
+      width={460}
       footer={
-        <div className="foot-actions end">
+        <div className="foot-actions" style={{ marginLeft: "auto" }}>
           <button type="button" className="btn primary" onClick={onClose}>
             Close
           </button>
@@ -230,26 +370,22 @@ export function AboutDialog({ onClose, adapter }: { onClose: () => void; adapter
     >
       <div className="about">
         <div className="about-mark">
-          <LogoMark size={56} />
+          <span className="brand-name" style={{ fontSize: 28 }}>
+            QOVR
+          </span>
         </div>
-        <h3>QOVR</h3>
-        <p className="about-version">0.1.0 · spike 1 · preview pipeline</p>
-        <p className="about-copy">
-          A local-first, plugin-native video editor. No account, no subscription, no watermark, no
-          telemetry. Your media and your project stay on this machine.
-        </p>
-        <div className="chips center">
-          <span className="chip ok">Tauri 2</span>
-          <span className="chip ok">React 19</span>
-          <span className="chip ok">Rust core</span>
-          <span className="chip ok">WebGPU</span>
-          <span className="chip ok">FFmpeg sidecar</span>
-        </div>
-        <dl className="kv compact">
+        <p className="about-tag">A local-first video editor. No subscription. No watermark.</p>
+        <dl className="kv">
+          <dt>Version</dt>
+          <dd>0.1.0-dev</dd>
           <dt>Renderer</dt>
-          <dd>{adapter || "detecting…"}</dd>
+          <dd>WebGPU / WGSL</dd>
+          <dt>Adapter</dt>
+          <dd>{adapter || "—"}</dd>
+          <dt>Codec</dt>
+          <dd>FFmpeg sidecar (LGPL)</dd>
           <dt>License</dt>
-          <dd>MIT · bundled FFmpeg is LGPL</dd>
+          <dd>MIT (app) · LGPL (FFmpeg sidecar)</dd>
         </dl>
       </div>
     </Modal>

@@ -108,7 +108,8 @@ export interface LoadedProject {
 export async function hydrateProject(raw: string): Promise<LoadedProject | null> {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    // Tolerate a UTF-8 BOM from hand-edited or PowerShell-written files.
+    parsed = JSON.parse(raw.replace(/^\uFEFF/, ""));
   } catch {
     return null;
   }

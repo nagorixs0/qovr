@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 use tauri::Manager;
 
+mod export;
+
 /// Writes a diagnostics payload (adapter, codec probes, render stats) next to the
 /// OS temp directory so a spike run can be verified from the outside.
 #[tauri::command]
@@ -88,7 +90,10 @@ pub fn run() {
             file_size,
             read_autosave,
             write_autosave,
-            clear_autosave
+            clear_autosave,
+            export::probe_ffmpeg,
+            export::export_video,
+            export::cancel_export
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

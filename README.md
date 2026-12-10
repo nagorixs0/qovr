@@ -7,28 +7,36 @@
 **Free and open source (MIT).** A local-first, plugin-native video editor for Windows — no
 subscription, no watermark, and every frame stays on your machine.
 
-> Status: **spike 2** — the preview pipeline runs on real hardware, the editor shell is in place, and
-> the timeline now plays, trims, splits and saves a real `.qovr` project (autosave + undo). Export,
-> captions, audio mixing and the plugin runtime are still ahead; see
-> [docs/roadmap.md](docs/roadmap.md).
+> Status: **export MVP** — preview, editing and timeline I/O are working, and the timeline now renders
+> to a real H.264/AAC MP4 through a local FFmpeg sidecar (progress, cancel, in/out range, layered video
+> tracks, mixed audio). Captions, keyframes/transitions, speed ramps and the plugin runtime are still
+> ahead; see [docs/roadmap.md](docs/roadmap.md).
 >
 > **Working today:** boot splash · CapCut-style home (new / import / continue / recents) ·
 > native file import · multi‑track timeline playback (V1/V2 + linked A1) ·
 > drag‑in/out trimming with snapping · split at playhead · delete / ripple delete · undo–redo ·
 > multi-select + group move · timeline thumbnails and waveforms ·
-> save / open / autosave–restore · WebGPU preview at 1080p60.
+> save / open / autosave–restore · WebGPU preview at 1080p60 ·
+> **MP4 export** (1080p60/1080p30/720p60/720p30/vertical 9:16, topmost-track compositing,
+> audio mix, in/out range, live progress + ETA, cancel, overwrite-safe temp file).
 
 ## Run it
 
 ```powershell
 cd D:\Opencode\cutline
 pnpm install
+powershell -ExecutionPolicy Bypass -File scripts/fetch-ffmpeg.ps1   # LGPL sidecar (once)
 pnpm tauri dev          # real target: WebView2
 pnpm dev                # browser-only UI at http://127.0.0.1:1420
 ```
 
+The sidecar download is required for export; the binaries are gitignored. See
+[sidecars/README.md](sidecars/README.md) for the exact build and licensing notes.
+
 Preview results on this machine (GTX 1050 Ti, 855 MB 1080p60 clip): see
-[docs/spike-1-preview.md](docs/spike-1-preview.md).
+[docs/spike-1-preview.md](docs/spike-1-preview.md). Export currently uses the LGPL
+OpenH264 software encoder (≈5× realtime at 1080p30 here); hardware encode is a later
+optimization.
 
 ## Why this exists
 
