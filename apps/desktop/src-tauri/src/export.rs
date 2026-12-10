@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 static EXPORT_CHILD: OnceLock<Mutex<Option<std::process::Child>>> = OnceLock::new();
 fn child_slot() -> &'static Mutex<Option<std::process::Child>> {
@@ -69,7 +69,7 @@ fn now_id() -> String {
     format!("export-{ms}")
 }
 
-fn sidecar_dir() -> PathBuf {
+fn sidecar_dir(app: Option<&AppHandle>) -> PathBuf {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let mut candidates = vec![
         cwd.join("sidecars"),
@@ -77,6 +77,15 @@ fn sidecar_dir() -> PathBuf {
         cwd.join("..").join("..").join("sidecars"),
         cwd.join("..").join("..").join("..").join("sidecars"),
     ];
+    // Installed app: Tauri copies bundled resources under the resource dir.
+    if let Some(app) = app {
+        if let Ok(resources) = app.path().resource_dir() {
+            candidates.push(resources.join("sidecars"));
+            candidates.push(resources.clone());
+            candidates.push(resources.join("resources").join("sidecars"));
+            candidates.push(resources.join("resources"));
+        }
+    }
     // Packaged/dev app: sidecars dropped next to the executable, or in a
     // `sidecars` / `resources` folder beside it.
     if let Ok(exe) = std::env::current_exe() {
@@ -94,8 +103,8 @@ fn sidecar_dir() -> PathBuf {
     cwd.join("sidecars")
 }
 
-fn ffmpeg_path() -> PathBuf {
-    let p = sidecar_dir().join("ffmpeg.exe");
+fn ffmpeg_path(app: Option<&AppHandle>) -> PathBuf {
+    let p = sidecar_dir(app).join("ffmpeg.exe");
     if p.exists() {
         p
     } else {
@@ -103,8 +112,8 @@ fn ffmpeg_path() -> PathBuf {
     }
 }
 
-fn ffprobe_path() -> PathBuf {
-    let p = sidecar_dir().join("ffprobe.exe");
+fn ffprobe_path(app: Option<&AppHandle>) -> PathBuf {
+    let p = sidecar_dir(app).join("ffprobe.exe");
     if p.exists() {
         p
     } else {
@@ -122,8 +131,8 @@ fn no_window(cmd: &mut Command) {
 #[cfg(not(target_os = "windows"))]
 fn no_window(_cmd: &mut Command) {}
 
-fn has_audio(path: &str) -> bool {
-    let probe = ffprobe_path();
+fn has_audio(app: Option<&AppHandle>, path: &str) -> bool {
+    let probe = ffprobe_path(app);
     let mut cmd = Command::new(probe);
     cmd.args([
         "-v",
@@ -168,8 +177,8 @@ pub struct FfmpegInfo {
 }
 
 #[tauri::command]
-pub fn probe_ffmpeg() -> Result<FfmpegInfo, String> {
-    let path = ffmpeg_path();
+pub fn probe_ffmpeg(app: AppHandle) -> Result<FfmpegInfo, String> {
+    let path = ffmpeg_path(Some(&app));
     let mut cmd = Command::new(&path);
     cmd.args(["-hide_banner", "-version"])
         .stdin(Stdio::null())
@@ -238,7 +247,7 @@ pub async fn export_video(app: AppHandle, plan: ExportPlan) -> Result<String, St
 
 fn run_export(app: AppHandle, plan: ExportPlan) -> Result<String, String> {
     let job_id = now_id();
-    let ffmpeg = ffmpeg_path();
+    let ffmpeg = ffmpeg_path(Some(&app));
 
     if plan.segments.is_empty() {
         return Err("Nothing to export: no segments in range".to_string());
@@ -291,7 +300,7 @@ fn run_export(app: AppHandle, plan: ExportPlan) -> Result<String, String> {
         }
         let present = *audio_cache
             .entry(clip.path.clone())
-            .or_insert_with(|| has_audio(&clip.path));
+            .or_insert_with(|| has_audio(Some(&app), &clip.path));
         if present {
             audio.push(clip);
         }

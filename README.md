@@ -30,7 +30,9 @@ pnpm tauri dev          # real target: WebView2
 pnpm dev                # browser-only UI at http://127.0.0.1:1420
 ```
 
-The sidecar download is required for export; the binaries are gitignored. See
+The sidecar download is required for export; the binaries are gitignored. Run the
+same script before `pnpm tauri build` — the app bundles `ffmpeg.exe` / `ffprobe.exe`
+as resources so an installed build can export without extra setup. See
 [sidecars/README.md](sidecars/README.md) for the exact build and licensing notes.
 
 Preview results on this machine (GTX 1050 Ti, 855 MB 1080p60 clip): see

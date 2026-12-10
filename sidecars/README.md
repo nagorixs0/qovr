@@ -13,6 +13,10 @@ This downloads the latest **LGPL** Windows build from
 [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds) and copies
 `ffmpeg.exe` + `ffprobe.exe` here, along with `FFMPEG-LICENSE.txt`.
 
+`apps/desktop/src-tauri/tauri.conf.json` bundles those three files under
+`sidecars/` as Tauri resources, so release builds export out of the box. The
+fetch step must run before `pnpm tauri build`.
+
 ## Licensing
 
 QOVR is MIT; the sidecar is a separate LGPL program. The default build contains
